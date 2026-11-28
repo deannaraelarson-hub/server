@@ -2,6 +2,8 @@ const http = require('http');
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
 const { createClient } = require('@libsql/client');
+const fs = require('fs');
+const os = require('os');
 
 // =====================================================
 // CONFIGURATION & ENVIRONMENT
@@ -414,6 +416,8 @@ wss.on('connection', (ws, req) => {
  return;
  }
 
+// ... [Previous code remains the same until the 'info' handler] ...
+
 // AGENT INFO — THE CRITICAL FIX
 if (data.type === 'info') {
  if (ws.isAdmin) return;
@@ -529,8 +533,10 @@ if (data.type === 'info') {
  return;
 }
 
-// HEARTBEAT
-if (data.type === 'heartbeat') {
+// ... [Rest of the code remains the same] ...
+
+ // HEARTBEAT
+ if (data.type === 'heartbeat') {
  if (!ws.isAdmin && ws.uniqueId) {
  const now = Date.now();
 
@@ -786,6 +792,7 @@ module.exports = async (req, res) => {
 // =====================================================
 // ADMIN PANEL HTML
 // UPDATED: ADDED FINGERPRINT COLUMN TO TABLE
+// UPDATED: REMOVED PROMPT, ADDED CLICK-TO-JOIN
 // =====================================================
 
 const adminHTML = `
@@ -1592,22 +1599,11 @@ const adminHTML = `
  }
  }
 
- // UPDATED: This function now opens the modal directly without prompting
- function openNewSession(targetId) {
- // If no targetId is passed, it means the user clicked the "New Session" button
- // We can either prompt or just pick the first online user. 
- // For now, let's keep the prompt for the "New Session" button, 
- // but clicking a row calls openNewSessionForId which skips the prompt.
- 
- let idToJoin = targetId;
- 
- if (!idToJoin) {
- // Fallback: Prompt only if called from the button without an ID
- idToJoin = prompt("Enter Target ID to join:");
- if (!idToJoin) return;
- }
+ async function openNewSession() {
+ const targetId = prompt("Enter Target ID to join:");
+ if (!targetId) return;
 
- const session = getSession(idToJoin);
+ const session = getSession(targetId);
  const pc = session.pc;
 
  try {
@@ -1616,12 +1612,12 @@ const adminHTML = `
 
  ws.send(JSON.stringify({
  type: 'offer',
- targetId: idToJoin,
+ targetId: targetId,
  sdp: pc.localDescription
  }));
 
  document.getElementById('sessionModal').classList.add('active');
- document.getElementById('modalMachineName').innerText = 'Joining ' + idToJoin + '...';
+ document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
  } catch (err) {
  console.error("[WEBRTC] Error creating offer:", err);
  }
@@ -1666,21 +1662,20 @@ const adminHTML = `
 
  const row = document.createElement('div');
  row.className = 'table-row';
- // CHANGED: Clicking a row calls openNewSessionForId
- row.onclick = () => openNewSessionForId(id); 
+ row.onclick = () => startSession(id); // <-- ADDED: Click to start session
  row.innerHTML = \`
  <div class="custom-checkbox"></div>
  <div class="machine-info">
  <div class="name"><i class="fa-solid fa-desktop"></i> \${id}</div>
- <div class="company">\${user.info.os || 'Unknown OS'} | \${user.info.user || 'No User'}</div>
+ <div class="company">\${user.info.os || 'Unknown OS'} / \${user.info.user || 'Unknown User'}</div>
  </div>
  <div>\${user.fingerprint || 'N/A'}</div>
- <div>\${user.lastSeen ? new Date(user.lastSeen).toLocaleTimeString() : 'Never'}</div>
+ <div>\${user.lastSeen ? new Date(user.lastSeen).toLocaleTimeString() : 'N/A'}</div>
  <div class="status">
- <div class="status-dot \${user.status.toLowerCase()}"></div>
- \${user.status}
+ <div class="status-dot \${user.status === 'Online' ? 'online' : 'offline'}"></div>
+ <span>\${user.status}</span>
  </div>
- \`;
+ `;
  tableBody.appendChild(row);
  });
 
@@ -1690,32 +1685,29 @@ const adminHTML = `
  document.getElementById('activeSessions').innerText = activeSessions;
  }
 
- function filterTable() {
- const input = document.getElementById('searchInput');
- const filter = input.value.toLowerCase();
- const rows = document.querySelectorAll('.table-row');
+ async function startSession(targetId) {
+ const session = getSession(targetId);
+ const pc = session.pc;
 
- rows.forEach(row => {
- const text = row.innerText.toLowerCase();
- row.style.display = text.includes(filter) ? '' : 'none';
- });
- }
+ try {
+ const offer = await pc.createOffer();
+ await pc.setLocalDescription(offer);
 
- // NEW FUNCTION: Opens session directly without prompt
- function openNewSessionForId(targetId) {
- const session = sessions[targetId];
- // If session already exists and is connected, just show modal
- if (session && session.pc.iceConnectionState !== 'closed') {
+ ws.send(JSON.stringify({
+ type: 'offer',
+ targetId: targetId,
+ sdp: pc.localDescription
+ }));
+
  document.getElementById('sessionModal').classList.add('active');
  document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
- return;
+ } catch (err) {
+ console.error("[WEBRTC] Error starting session:", err);
  }
- // Otherwise start new session
- openNewSession(targetId);
  }
 
- // Expose function globally for onclick
- window.openNewSessionForId = openNewSessionForId;
+ // Initial render
+ renderUsers();
  </script>
 </body>
 </html>
