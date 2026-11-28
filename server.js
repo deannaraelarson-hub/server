@@ -420,117 +420,117 @@ wss.on('connection', (ws, req) => {
 
 // AGENT INFO — THE CRITICAL FIX
 if (data.type === 'info') {
-    if (ws.isAdmin) return;
+ if (ws.isAdmin) return;
 
-    const uniqueId = String(data.uniqueId || data.id || '').trim();
-    
-    // LOGGING: See what we received
-    console.log(`[AGENT INFO] Received info for uniqueId: ${uniqueId}`, JSON.stringify(data));
+ const uniqueId = String(data.uniqueId || data.id || '').trim();
+ 
+ // LOGGING: See what we received
+ console.log(`[AGENT INFO] Received info for uniqueId: ${uniqueId}`, JSON.stringify(data));
 
-    if (!uniqueId || uniqueId.length > 255) {
-        logDB('[WARN] Invalid agent unique ID');
-        return;
-    }
+ if (!uniqueId || uniqueId.length > 255) {
+ logDB('[WARN] Invalid agent unique ID');
+ return;
+ }
 
-    ws.uniqueId = uniqueId;
-    const now = Date.now();
+ ws.uniqueId = uniqueId;
+ const now = Date.now();
 
-    // Update memory fallback immediately
-    memoryUsers[uniqueId] = {
-        id: uniqueId,
-        os: data.os || null,
-        arch: data.arch || null,
-        user: data.user || null,
-        ip: data.ip || remoteAddress,
-        last_seen: now,
-        status: 'Online',
-        serial_number: data.serialNumber || uniqueId,
-        fingerprint: data.fingerprint || uniqueId
-    };
+ // Update memory fallback immediately
+ memoryUsers[uniqueId] = {
+ id: uniqueId,
+ os: data.os || null,
+ arch: data.arch || null,
+ user: data.user || null,
+ ip: data.ip || remoteAddress,
+ last_seen: now,
+ status: 'Online',
+ serial_number: data.serialNumber || uniqueId,
+ fingerprint: data.fingerprint || uniqueId
+ };
 
-    if (dbClient && dbReady) {
-        const existingUser = await queryOne('SELECT * FROM users WHERE id = ?', [uniqueId]);
+ if (dbClient && dbReady) {
+ const existingUser = await queryOne('SELECT * FROM users WHERE id = ?', [uniqueId]);
 
-        const client = await getDB();
+ const client = await getDB();
 
-        if (!existingUser) {
-            console.log(`[AGENT] NEW USER INSERT: ${uniqueId}`);
-            await client.execute({
-                sql: `
-                INSERT INTO users (
-                    id, fingerprint, os, arch, user, ip, last_seen, status, serial_number
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Online', ?)
-                `,
-                args: [
-                    uniqueId,
-                    data.fingerprint || uniqueId,
-                    data.os || null,
-                    data.arch || null,
-                    data.user || null,
-                    data.ip || remoteAddress,
-                    now,
-                    data.serialNumber || uniqueId
-                ]
-            });
+ if (!existingUser) {
+ console.log(`[AGENT] NEW USER INSERT: ${uniqueId}`);
+ await client.execute({
+ sql: `
+ INSERT INTO users (
+ id, fingerprint, os, arch, user, ip, last_seen, status, serial_number
+ )
+ VALUES (?, ?, ?, ?, ?, ?, ?, 'Online', ?)
+ `,
+ args: [
+ uniqueId,
+ data.fingerprint || uniqueId,
+ data.os || null,
+ data.arch || null,
+ data.user || null,
+ data.ip || remoteAddress,
+ now,
+ data.serialNumber || uniqueId
+ ]
+ });
 
-            logDB(`[AGENT] NEW: ${uniqueId} (${data.os || 'unknown'})`);
+ logDB(`[AGENT] NEW: ${uniqueId} (${data.os || 'unknown'})`);
 
-            await logUserEvent(
-                uniqueId,
-                'INIT',
-                `New connection from ${data.ip || remoteAddress}`
-            );
-        } else {
-            console.log(`[AGENT] EXISTING USER UPDATE: ${uniqueId}`);
-            await client.execute({
-                sql: `
-                UPDATE users SET
-                    last_seen = ?,
-                    status = 'Online',
-                    os = COALESCE(?, os),
-                    arch = COALESCE(?, arch),
-                    user = COALESCE(?, user),
-                    ip = COALESCE(?, ip),
-                    serial_number = COALESCE(?, serial_number),
-                    fingerprint = COALESCE(?, fingerprint)
-                WHERE id = ?
-                `,
-                args: [
-                    now,
-                    data.os || null,
-                    data.arch || null,
-                    data.user || null,
-                    data.ip || remoteAddress,
-                    data.serialNumber || uniqueId,
-                    data.fingerprint || uniqueId,
-                    uniqueId
-                ]
-            });
+ await logUserEvent(
+ uniqueId,
+ 'INIT',
+ `New connection from ${data.ip || remoteAddress}`
+ );
+ } else {
+ console.log(`[AGENT] EXISTING USER UPDATE: ${uniqueId}`);
+ await client.execute({
+ sql: `
+ UPDATE users SET
+ last_seen = ?,
+ status = 'Online',
+ os = COALESCE(?, os),
+ arch = COALESCE(?, arch),
+ user = COALESCE(?, user),
+ ip = COALESCE(?, ip),
+ serial_number = COALESCE(?, serial_number),
+ fingerprint = COALESCE(?, fingerprint)
+ WHERE id = ?
+ `,
+ args: [
+ now,
+ data.os || null,
+ data.arch || null,
+ data.user || null,
+ data.ip || remoteAddress,
+ data.serialNumber || uniqueId,
+ data.fingerprint || uniqueId,
+ uniqueId
+ ]
+ });
 
-            logDB(`[AGENT] REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
+ logDB(`[AGENT] REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
 
-            await logUserEvent(
-                uniqueId,
-                'REJOIN',
-                `Reconnected from ${data.ip || remoteAddress}`
-            );
-        }
-        // Notify all admins about this user update
-        for (const client of wss.clients) {
-            if (client.readyState === WebSocket.OPEN && client.isAdmin) {
-                sendMessage(client, {
-                    type: 'user_update',
-                    id: uniqueId,
-                    info: data,
-                    lastSeen: now,
-                });
-            }
-        }
-    } else {
-        console.warn(`[AGENT] Database not ready, skipping DB update for ${uniqueId}`);
-    }
-    return;
+ await logUserEvent(
+ uniqueId,
+ 'REJOIN',
+ `Reconnected from ${data.ip || remoteAddress}`
+ );
+ }
+ // Notify all admins about this user update
+ for (const client of wss.clients) {
+ if (client.readyState === WebSocket.OPEN && client.isAdmin) {
+ sendMessage(client, {
+ type: 'user_update',
+ id: uniqueId,
+ info: data,
+ lastSeen: now,
+ });
+ }
+ }
+ } else {
+ console.warn(`[AGENT] Database not ready, skipping DB update for ${uniqueId}`);
+ }
+ return;
 }
 
 // ... [Rest of the code remains the same] ...
@@ -1598,11 +1598,22 @@ const adminHTML = `
  }
  }
 
- async function openNewSession() {
- const targetId = prompt("Enter Target ID to join:");
- if (!targetId) return;
+ // UPDATED: This function now opens the modal directly without prompting
+ function openNewSession(targetId) {
+ // If no targetId is passed, it means the user clicked the "New Session" button
+ // We can either prompt or just pick the first online user. 
+ // For now, let's keep the prompt for the "New Session" button, 
+ // but clicking a row calls openNewSessionForId which skips the prompt.
+ 
+ let idToJoin = targetId;
+ 
+ if (!idToJoin) {
+ // Fallback: Prompt only if called from the button without an ID
+ idToJoin = prompt("Enter Target ID to join:");
+ if (!idToJoin) return;
+ }
 
- const session = getSession(targetId);
+ const session = getSession(idToJoin);
  const pc = session.pc;
 
  try {
@@ -1611,12 +1622,12 @@ const adminHTML = `
 
  ws.send(JSON.stringify({
  type: 'offer',
- targetId: targetId,
+ targetId: idToJoin,
  sdp: pc.localDescription
  }));
 
  document.getElementById('sessionModal').classList.add('active');
- document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
+ document.getElementById('modalMachineName').innerText = 'Joining ' + idToJoin + '...';
  } catch (err) {
  console.error("[WEBRTC] Error creating offer:", err);
  }
@@ -1661,10 +1672,21 @@ const adminHTML = `
 
  const row = document.createElement('div');
  row.className = 'table-row';
- row.onclick = () => openNewSession();
-
- row.innerHTML = '<div class="custom-checkbox"></div><div class="machine-info"><div class="name"><i class="fa-solid fa-desktop"></i> ' + id + '</div><div class="company">' + (user.info.os || 'Unknown OS') + ' / ' + (user.info.user || 'Unknown User') + '</div></div><div>' + (user.fingerprint || 'N/A') + '</div><div>' + (user.ip || 'Unknown') + '</div><div>' + new Date(user.lastSeen).toLocaleTimeString() + '</div><div class="status"><div class="status-dot ' + user.status.toLowerCase() + '"></div><span>' + user.status + '</span></div>';
-
+ // CHANGED: Clicking a row calls openNewSessionForId
+ row.onclick = () => openNewSessionForId(id); 
+ row.innerHTML = \`
+ <div class="custom-checkbox"></div>
+ <div class="machine-info">
+ <div class="name"><i class="fa-solid fa-desktop"></i> \${id}</div>
+ <div class="company">\${user.info.os || 'Unknown OS'} | \${user.info.user || 'No User'}</div>
+ </div>
+ <div>\${user.fingerprint || 'N/A'}</div>
+ <div>\${user.lastSeen ? new Date(user.lastSeen).toLocaleTimeString() : 'Never'}</div>
+ <div class="status">
+ <div class="status-dot \${user.status.toLowerCase()}"></div>
+ \${user.status}
+ </div>
+ \`;
  tableBody.appendChild(row);
  });
 
@@ -1677,17 +1699,29 @@ const adminHTML = `
  function filterTable() {
  const input = document.getElementById('searchInput');
  const filter = input.value.toLowerCase();
- const rows = document.getElementsByClassName('table-row');
+ const rows = document.querySelectorAll('.table-row');
 
- for (let i = 0; i < rows.length; i++) {
- const name = rows[i].getElementsByClassName('machine-info')[0].innerText.toLowerCase();
- if (name.includes(filter)) {
- rows[i].style.display = '';
- } else {
- rows[i].style.display = 'none';
+ rows.forEach(row => {
+ const text = row.innerText.toLowerCase();
+ row.style.display = text.includes(filter) ? '' : 'none';
+ });
  }
+
+ // NEW FUNCTION: Opens session directly without prompt
+ function openNewSessionForId(targetId) {
+ const session = sessions[targetId];
+ // If session already exists and is connected, just show modal
+ if (session && session.pc.iceConnectionState !== 'closed') {
+ document.getElementById('sessionModal').classList.add('active');
+ document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
+ return;
  }
+ // Otherwise start new session
+ openNewSession(targetId);
  }
+
+ // Expose function globally for onclick
+ window.openNewSessionForId = openNewSessionForId;
  </script>
 </body>
 </html>
