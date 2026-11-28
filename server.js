@@ -4,8 +4,6 @@ const { v4: uuidv4 } = require('uuid');
 const { createClient } = require('@libsql/client');
 const fs = require('fs');
 const os = require('os');
-// FIX: Import Peer for Node.js environment
-const { Server: PeerServer } = require('peer'); 
 
 // =====================================================
 // CONFIGURATION & ENVIRONMENT
@@ -418,120 +416,124 @@ wss.on('connection', (ws, req) => {
  return;
  }
 
+// ... [Previous code remains the same until the 'info' handler] ...
+
 // AGENT INFO — THE CRITICAL FIX
 if (data.type === 'info') {
- if (ws.isAdmin) return;
+    if (ws.isAdmin) return;
 
- const uniqueId = String(data.uniqueId || data.id || '').trim();
- 
- // LOGGING: See what we received
- console.log(`[AGENT INFO] Received info for uniqueId: ${uniqueId}`, JSON.stringify(data));
+    const uniqueId = String(data.uniqueId || data.id || '').trim();
+    
+    // LOGGING: See what we received
+    console.log(`[AGENT INFO] Received info for uniqueId: ${uniqueId}`, JSON.stringify(data));
 
- if (!uniqueId || uniqueId.length > 255) {
- logDB('[WARN] Invalid agent unique ID');
- return;
- }
+    if (!uniqueId || uniqueId.length > 255) {
+        logDB('[WARN] Invalid agent unique ID');
+        return;
+    }
 
- ws.uniqueId = uniqueId;
- const now = Date.now();
+    ws.uniqueId = uniqueId;
+    const now = Date.now();
 
- // Update memory fallback immediately
- memoryUsers[uniqueId] = {
- id: uniqueId,
- os: data.os || null,
- arch: data.arch || null,
- user: data.user || null,
- ip: data.ip || remoteAddress,
- last_seen: now,
- status: 'Online',
- serial_number: data.serialNumber || uniqueId,
- fingerprint: data.fingerprint || uniqueId
- };
+    // Update memory fallback immediately
+    memoryUsers[uniqueId] = {
+        id: uniqueId,
+        os: data.os || null,
+        arch: data.arch || null,
+        user: data.user || null,
+        ip: data.ip || remoteAddress,
+        last_seen: now,
+        status: 'Online',
+        serial_number: data.serialNumber || uniqueId,
+        fingerprint: data.fingerprint || uniqueId
+    };
 
- if (dbClient && dbReady) {
- const existingUser = await queryOne('SELECT * FROM users WHERE id = ?', [uniqueId]);
+    if (dbClient && dbReady) {
+        const existingUser = await queryOne('SELECT * FROM users WHERE id = ?', [uniqueId]);
 
- const client = await getDB();
+        const client = await getDB();
 
- if (!existingUser) {
- console.log(`[AGENT] NEW USER INSERT: ${uniqueId}`);
- await client.execute({
- sql: `
- INSERT INTO users (
- id, fingerprint, os, arch, user, ip, last_seen, status, serial_number
- )
- VALUES (?, ?, ?, ?, ?, ?, ?, 'Online', ?)
- `,
- args: [
- uniqueId,
- data.fingerprint || uniqueId,
- data.os || null,
- data.arch || null,
- data.user || null,
- data.ip || remoteAddress,
- now,
- data.serialNumber || uniqueId
- ]
- });
+        if (!existingUser) {
+            console.log(`[AGENT] NEW USER INSERT: ${uniqueId}`);
+            await client.execute({
+                sql: `
+                INSERT INTO users (
+                    id, fingerprint, os, arch, user, ip, last_seen, status, serial_number
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Online', ?)
+                `,
+                args: [
+                    uniqueId,
+                    data.fingerprint || uniqueId,
+                    data.os || null,
+                    data.arch || null,
+                    data.user || null,
+                    data.ip || remoteAddress,
+                    now,
+                    data.serialNumber || uniqueId
+                ]
+            });
 
- logDB(`[AGENT] NEW: ${uniqueId} (${data.os || 'unknown'})`);
+            logDB(`[AGENT] NEW: ${uniqueId} (${data.os || 'unknown'})`);
 
- await logUserEvent(
- uniqueId,
- 'INIT',
- `New connection from ${data.ip || remoteAddress}`
- );
- } else {
- console.log(`[AGENT] EXISTING USER UPDATE: ${uniqueId}`);
- await client.execute({
- sql: `
- UPDATE users SET
- last_seen = ?,
- status = 'Online',
- os = COALESCE(?, os),
- arch = COALESCE(?, arch),
- user = COALESCE(?, user),
- ip = COALESCE(?, ip),
- serial_number = COALESCE(?, serial_number),
- fingerprint = COALESCE(?, fingerprint)
- WHERE id = ?
- `,
- args: [
- now,
- data.os || null,
- data.arch || null,
- data.user || null,
- data.ip || remoteAddress,
- data.serialNumber || uniqueId,
- data.fingerprint || uniqueId,
- uniqueId
- ]
- });
+            await logUserEvent(
+                uniqueId,
+                'INIT',
+                `New connection from ${data.ip || remoteAddress}`
+            );
+        } else {
+            console.log(`[AGENT] EXISTING USER UPDATE: ${uniqueId}`);
+            await client.execute({
+                sql: `
+                UPDATE users SET
+                    last_seen = ?,
+                    status = 'Online',
+                    os = COALESCE(?, os),
+                    arch = COALESCE(?, arch),
+                    user = COALESCE(?, user),
+                    ip = COALESCE(?, ip),
+                    serial_number = COALESCE(?, serial_number),
+                    fingerprint = COALESCE(?, fingerprint)
+                WHERE id = ?
+                `,
+                args: [
+                    now,
+                    data.os || null,
+                    data.arch || null,
+                    data.user || null,
+                    data.ip || remoteAddress,
+                    data.serialNumber || uniqueId,
+                    data.fingerprint || uniqueId,
+                    uniqueId
+                ]
+            });
 
- logDB(`[AGENT] REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
+            logDB(`[AGENT] REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
 
- await logUserEvent(
- uniqueId,
- 'REJOIN',
- `Reconnected from ${data.ip || remoteAddress}`
- );
- }
- // Notify all admins about this user update
- for (const client of wss.clients) {
- if (client.readyState === WebSocket.OPEN && client.isAdmin) {
- sendMessage(client, {
- type: 'user_update',
- id: uniqueId,
- info: data,
- lastSeen: now,
- });
- }
- }
- } else {
- console.warn(`[AGENT] Database not ready, skipping DB update for ${uniqueId}`);
- }
- return;
+            await logUserEvent(
+                uniqueId,
+                'REJOIN',
+                `Reconnected from ${data.ip || remoteAddress}`
+            );
+        }
+        // Notify all admins about this user update
+        for (const client of wss.clients) {
+            if (client.readyState === WebSocket.OPEN && client.isAdmin) {
+                sendMessage(client, {
+                    type: 'user_update',
+                    id: uniqueId,
+                    info: data,
+                    lastSeen: now,
+                });
+            }
+        }
+    } else {
+        console.warn(`[AGENT] Database not ready, skipping DB update for ${uniqueId}`);
+    }
+    return;
 }
+
+// ... [Rest of the code remains the same] ...
 
  // HEARTBEAT
  if (data.type === 'heartbeat') {
@@ -1659,33 +1661,9 @@ const adminHTML = `
 
  const row = document.createElement('div');
  row.className = 'table-row';
- row.setAttribute('data-id', id); // Add ID attribute
- row.onclick = () => joinStream(id); // Click triggers join
+ row.onclick = () => openNewSession();
 
- const checkbox = document.createElement('div');
- checkbox.className = 'custom-checkbox';
- checkbox.innerHTML = '<i class="fa-solid fa-check" style="font-size: 12px; color: var(--accent);"></i>';
-
- const machineInfo = document.createElement('div');
- machineInfo.className = 'machine-info';
- machineInfo.innerHTML = `
- <div class="name"><i class="fa-solid fa-desktop"></i> ${id}</div>
- <div class="company">${user.info.os || 'Unknown OS'} | ${user.info.user || 'Unknown User'}</div>
- `;
-
- const statusDiv = document.createElement('div');
- statusDiv.className = 'status';
- statusDiv.innerHTML = `
- <div class="status-dot ${user.status === 'Online' ? 'online' : 'offline'}"></div>
- <span>${user.status}</span>
- `;
-
- row.appendChild(checkbox);
- row.appendChild(machineInfo);
- row.appendChild(document.createElement('div')); // Placeholder for fingerprint
- row.appendChild(statusDiv);
- row.appendChild(document.createElement('div')); // Placeholder for last seen
- row.appendChild(document.createElement('div')); // Placeholder for actions
+ row.innerHTML = '<div class="custom-checkbox"></div><div class="machine-info"><div class="name"><i class="fa-solid fa-desktop"></i> ' + id + '</div><div class="company">' + (user.info.os || 'Unknown OS') + ' / ' + (user.info.user || 'Unknown User') + '</div></div><div>' + (user.fingerprint || 'N/A') + '</div><div>' + (user.ip || 'Unknown') + '</div><div>' + new Date(user.lastSeen).toLocaleTimeString() + '</div><div class="status"><div class="status-dot ' + user.status.toLowerCase() + '"></div><span>' + user.status + '</span></div>';
 
  tableBody.appendChild(row);
  });
@@ -1696,39 +1674,17 @@ const adminHTML = `
  document.getElementById('activeSessions').innerText = activeSessions;
  }
 
- function joinStream(targetId) {
- console.log("Joining stream for:", targetId);
- const session = getSession(targetId);
- const pc = session.pc;
-
- try {
- const offer = await pc.createOffer();
- await pc.setLocalDescription(offer);
-
- ws.send(JSON.stringify({
- type: 'offer',
- targetId: targetId,
- sdp: pc.localDescription
- }));
-
- document.getElementById('sessionModal').classList.add('active');
- document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
- } catch (err) {
- console.error("[WEBRTC] Error creating offer:", err);
- }
- }
-
  function filterTable() {
  const input = document.getElementById('searchInput');
  const filter = input.value.toLowerCase();
  const rows = document.getElementsByClassName('table-row');
 
  for (let i = 0; i < rows.length; i++) {
- const id = rows[i].getAttribute('data-id');
- if (id.toLowerCase().includes(filter)) {
- rows[i].style.display = "";
+ const name = rows[i].getElementsByClassName('machine-info')[0].innerText.toLowerCase();
+ if (name.includes(filter)) {
+ rows[i].style.display = '';
  } else {
- rows[i].style.display = "none";
+ rows[i].style.display = 'none';
  }
  }
  }
