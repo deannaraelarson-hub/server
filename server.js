@@ -4,6 +4,8 @@ const { v4: uuidv4 } = require('uuid');
 const { createClient } = require('@libsql/client');
 const fs = require('fs');
 const os = require('os');
+// FIX: Import Peer for Node.js environment
+const { Server: PeerServer } = require('peer'); 
 
 // =====================================================
 // CONFIGURATION & ENVIRONMENT
@@ -416,8 +418,6 @@ wss.on('connection', (ws, req) => {
  return;
  }
 
-// ... [Previous code remains the same until the 'info' handler] ...
-
 // AGENT INFO — THE CRITICAL FIX
 if (data.type === 'info') {
  if (ws.isAdmin) return;
@@ -532,8 +532,6 @@ if (data.type === 'info') {
  }
  return;
 }
-
-// ... [Rest of the code remains the same] ...
 
  // HEARTBEAT
  if (data.type === 'heartbeat') {
@@ -792,7 +790,6 @@ module.exports = async (req, res) => {
 // =====================================================
 // ADMIN PANEL HTML
 // UPDATED: ADDED FINGERPRINT COLUMN TO TABLE
-// UPDATED: REMOVED PROMPT, ADDED CLICK-TO-JOIN
 // =====================================================
 
 const adminHTML = `
@@ -1662,20 +1659,34 @@ const adminHTML = `
 
  const row = document.createElement('div');
  row.className = 'table-row';
- row.onclick = () => startSession(id); // <-- ADDED: Click to start session
- row.innerHTML = \`
- <div class="custom-checkbox"></div>
- <div class="machine-info">
- <div class="name"><i class="fa-solid fa-desktop"></i> \${id}</div>
- <div class="company">\${user.info.os || 'Unknown OS'} / \${user.info.user || 'Unknown User'}</div>
- </div>
- <div>\${user.fingerprint || 'N/A'}</div>
- <div>\${user.lastSeen ? new Date(user.lastSeen).toLocaleTimeString() : 'N/A'}</div>
- <div class="status">
- <div class="status-dot \${user.status === 'Online' ? 'online' : 'offline'}"></div>
- <span>\${user.status}</span>
- </div>
+ row.setAttribute('data-id', id); // Add ID attribute
+ row.onclick = () => joinStream(id); // Click triggers join
+
+ const checkbox = document.createElement('div');
+ checkbox.className = 'custom-checkbox';
+ checkbox.innerHTML = '<i class="fa-solid fa-check" style="font-size: 12px; color: var(--accent);"></i>';
+
+ const machineInfo = document.createElement('div');
+ machineInfo.className = 'machine-info';
+ machineInfo.innerHTML = `
+ <div class="name"><i class="fa-solid fa-desktop"></i> ${id}</div>
+ <div class="company">${user.info.os || 'Unknown OS'} | ${user.info.user || 'Unknown User'}</div>
  `;
+
+ const statusDiv = document.createElement('div');
+ statusDiv.className = 'status';
+ statusDiv.innerHTML = `
+ <div class="status-dot ${user.status === 'Online' ? 'online' : 'offline'}"></div>
+ <span>${user.status}</span>
+ `;
+
+ row.appendChild(checkbox);
+ row.appendChild(machineInfo);
+ row.appendChild(document.createElement('div')); // Placeholder for fingerprint
+ row.appendChild(statusDiv);
+ row.appendChild(document.createElement('div')); // Placeholder for last seen
+ row.appendChild(document.createElement('div')); // Placeholder for actions
+
  tableBody.appendChild(row);
  });
 
@@ -1685,7 +1696,8 @@ const adminHTML = `
  document.getElementById('activeSessions').innerText = activeSessions;
  }
 
- async function startSession(targetId) {
+ function joinStream(targetId) {
+ console.log("Joining stream for:", targetId);
  const session = getSession(targetId);
  const pc = session.pc;
 
@@ -1702,12 +1714,24 @@ const adminHTML = `
  document.getElementById('sessionModal').classList.add('active');
  document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
  } catch (err) {
- console.error("[WEBRTC] Error starting session:", err);
+ console.error("[WEBRTC] Error creating offer:", err);
  }
  }
 
- // Initial render
- renderUsers();
+ function filterTable() {
+ const input = document.getElementById('searchInput');
+ const filter = input.value.toLowerCase();
+ const rows = document.getElementsByClassName('table-row');
+
+ for (let i = 0; i < rows.length; i++) {
+ const id = rows[i].getAttribute('data-id');
+ if (id.toLowerCase().includes(filter)) {
+ rows[i].style.display = "";
+ } else {
+ rows[i].style.display = "none";
+ }
+ }
+ }
  </script>
 </body>
 </html>
