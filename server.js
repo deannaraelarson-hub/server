@@ -1526,6 +1526,7 @@ const adminHTML = `
  }
  };
 
+
 function getSession(targetId) {
     if (!sessions[targetId]) {
         sessions[targetId] = {
@@ -1557,7 +1558,7 @@ function getSession(targetId) {
         pc.oniceconnectionstatechange = () => {
             const state = pc.iceConnectionState;
 
-            if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+            if (state === 'disconnected' || state === 'failed') {
                 closeSession(null, true);
             }
         };
@@ -1608,31 +1609,27 @@ function handleWebRTCCandidate(candidate, targetId) {
         ).catch(err => {
             console.error("[WEBRTC] Error adding candidate:", err);
         });
-
     } else {
         session.candidates.push(candidate);
     }
 }
 
 
-// JOIN DIRECTLY USING THE ID FROM THE SELECTED ROW
+// OPEN SESSION DIRECTLY FROM ROW ID
 async function openNewSession(targetId) {
-    if (!targetId) {
-        console.error("[WEBRTC] Missing target ID.");
-        return;
-    }
+    if (!targetId) return;
 
     targetId = String(targetId).trim();
 
     if (!targetId) return;
 
-    // Prevent duplicate active connections
-    if (sessions[targetId] &&
-        sessions[targetId].pc.signalingState !== 'closed') {
+    const existingSession = sessions[targetId];
 
-        console.log("[WEBRTC] Session already exists:", targetId);
+    if (existingSession &&
+        existingSession.pc.signalingState !== 'closed') {
 
         document.getElementById('sessionModal').classList.add('active');
+
         document.getElementById('modalMachineName').innerText =
             'Connecting to ' + targetId + '...';
 
@@ -1643,7 +1640,6 @@ async function openNewSession(targetId) {
     const pc = session.pc;
 
     try {
-        // Show connection modal immediately
         document.getElementById('sessionModal').classList.add('active');
 
         document.getElementById('modalMachineName').innerText =
@@ -1666,12 +1662,12 @@ async function openNewSession(targetId) {
 
     } catch (err) {
         console.error("[WEBRTC] Error creating offer:", err);
-
         closeSession(null, true);
     }
 }
 
 
+// CLOSE SESSION
 function closeSession(event, force = false) {
     if (event) {
         event.stopPropagation();
@@ -1683,7 +1679,6 @@ function closeSession(event, force = false) {
         modal.classList.remove('active');
     }
 
-    // Reset video
     if (remoteVideo) {
         remoteVideo.srcObject = null;
     }
@@ -1694,7 +1689,6 @@ function closeSession(event, force = false) {
         connectingState.style.display = 'block';
     }
 
-    // Close peer connections
     for (const key in sessions) {
         const session = sessions[key];
 
@@ -1709,6 +1703,20 @@ function closeSession(event, force = false) {
 
     sessions = {};
 }
+
+
+// ROW CLICK HANDLER
+function joinMachineRow(element) {
+    const targetId = element.dataset.targetId;
+
+    if (!targetId) {
+        console.error("[WEBRTC] No target ID attached to row.");
+        return;
+    }
+
+    openNewSession(targetId);
+}
+
 
 
  function renderUsers() {
