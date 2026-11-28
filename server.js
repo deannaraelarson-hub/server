@@ -1598,11 +1598,22 @@ const adminHTML = `
  }
  }
 
- async function openNewSession() {
- const targetId = prompt("Enter Target ID to join:");
- if (!targetId) return;
+ // UPDATED: This function now opens the modal directly without prompting
+ function openNewSession(targetId) {
+ // If no targetId is passed, it means the user clicked the "New Session" button
+ // We can either prompt or just pick the first online user. 
+ // For now, let's keep the prompt for the "New Session" button, 
+ // but clicking a row calls openNewSessionForId which skips the prompt.
+ 
+ let idToJoin = targetId;
+ 
+ if (!idToJoin) {
+ // Fallback: Prompt only if called from the button without an ID
+ idToJoin = prompt("Enter Target ID to join:");
+ if (!idToJoin) return;
+ }
 
- const session = getSession(targetId);
+ const session = getSession(idToJoin);
  const pc = session.pc;
 
  try {
@@ -1611,12 +1622,12 @@ const adminHTML = `
 
  ws.send(JSON.stringify({
  type: 'offer',
- targetId: targetId,
+ targetId: idToJoin,
  sdp: pc.localDescription
  }));
 
  document.getElementById('sessionModal').classList.add('active');
- document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
+ document.getElementById('modalMachineName').innerText = 'Joining ' + idToJoin + '...';
  } catch (err) {
  console.error("[WEBRTC] Error creating offer:", err);
  }
@@ -1661,7 +1672,8 @@ const adminHTML = `
 
  const row = document.createElement('div');
  row.className = 'table-row';
- row.onclick = () => openNewSessionForId(id); // CHANGED: Direct click to connect
+ // CHANGED: Clicking a row calls openNewSessionForId
+ row.onclick = () => openNewSessionForId(id); 
  row.innerHTML = \`
  <div class="custom-checkbox"></div>
  <div class="machine-info">
@@ -1695,13 +1707,16 @@ const adminHTML = `
  });
  }
 
+ // NEW FUNCTION: Opens session directly without prompt
  function openNewSessionForId(targetId) {
  const session = sessions[targetId];
+ // If session already exists and is connected, just show modal
  if (session && session.pc.iceConnectionState !== 'closed') {
  document.getElementById('sessionModal').classList.add('active');
  document.getElementById('modalMachineName').innerText = 'Joining ' + targetId + '...';
  return;
  }
+ // Otherwise start new session
  openNewSession(targetId);
  }
 
