@@ -1823,6 +1823,7 @@ const adminHTML = `
  <div class="company">\${user.info.os || 'Unknown OS'} / \${user.info.user || 'Unknown User'}</div>
  </div>
  <div>\${user.fingerprint || 'N/A'}</div>
+ <div>\${user.info.user || 'N/A'}</div>
  <div>\${user.lastSeen ? new Date(user.lastSeen).toLocaleString() : 'Never'}</div>
  <div class="status">
  <div class="status-dot \${user.status === 'Online' ? 'online' : 'offline'}"></div>
