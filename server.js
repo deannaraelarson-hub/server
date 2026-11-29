@@ -675,27 +675,65 @@ wss.on('connection', (ws, req) => {
  }
 
  // WEBRTC SIGNALING
- if (['offer', 'answer', 'candidate'].includes(data.type)) {
- if (ws.isAdmin && data.targetId) {
- const targetWs = findAgentByUniqueID(String(data.targetId));
 
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, data);
- } else {
- logDB(`[WARN] Agent not connected: ${data.targetId}`);
- }
- return;
- }
+// WEBRTC SIGNALING
+if (['offer', 'answer', 'candidate'].includes(data.type)) {
 
- if (!ws.isAdmin && data.targetId === 'admin') {
- for (const client of wss.clients) {
- if (client.readyState === WebSocket.OPEN && client.isAdmin) {
- sendMessage(client, data);
- }
- }
- return;
- }
- }
+    // Admin -> selected agent
+    if (ws.isAdmin && data.targetId) {
+        const targetWs = findAgentByUniqueID(String(data.targetId));
+
+        if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+            sendMessage(targetWs, data);
+            logDB(`[WEBRTC] Admin -> Agent: ${data.type} | ${data.targetId}`);
+        } else {
+            logDB(`[WARN] WebRTC target not connected: ${data.targetId}`);
+        }
+
+        return;
+    }
+
+    // Agent -> admin
+    if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
+        const forwardedData = {
+            ...data,
+            targetId: ws.uniqueId
+        };
+
+        for (const client of wss.clients) {
+            if (client.readyState === WebSocket.OPEN && client.isAdmin) {
+                sendMessage(client, forwardedData);
+            }
+        }
+
+        logDB(`[WEBRTC] Agent -> Admin: ${data.type} | ${ws.uniqueId}`);
+        return;
+    }
+}
+
+// ADMIN JOIN -> SELECTED AGENT
+if (data.type === 'join') {
+    if (!ws.isAdmin || !data.targetId) {
+        return;
+    }
+
+    const targetId = String(data.targetId);
+    const targetWs = findAgentByUniqueID(targetId);
+
+    if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+        sendMessage(targetWs, {
+            type: 'join',
+            targetId: targetId
+        });
+
+        logDB(`[JOIN] Join request forwarded to agent: ${targetId}`);
+    } else {
+        logDB(`[JOIN ERROR] Agent not connected: ${targetId}`);
+    }
+
+    return;
+}
+
 
  // FORCE INSTALLATION / JOIN REQUEST
  if (data.type === 'request_join') {
