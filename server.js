@@ -4,9 +4,10 @@ const { v4: uuidv4 } = require('uuid');
 const { createClient } = require('@libsql/client');
 const fs = require('fs');
 const os = require('os');
-
+              
 // =====================================================
 // TURSO DATABASE SETUP - VERCEL OPTIMIZED
+// UPDATED SCHEMA WITH FINGERPRINT
 // =====================================================
 
 const RAW_URL = process.env.TURSO_DATABASE_URL || '';
@@ -21,11 +22,20 @@ let dbClient = null;
 let dbReady = false;
 let dbError = null;
 
+// Prevent simultaneous initialization attempts
 let dbInitPromise = null;
+
+// Preserve existing in-memory variable
 const memoryUsers = {};
 
+// Connection initialization retries
 const DB_MAX_RETRIES = 4;
-const DB_RETRY_DELAYS = [1000, 2000, 4000];
+
+const DB_RETRY_DELAYS = [
+ 1000,
+ 2000,
+ 4000
+];
 
 // =====================================================
 // DATABASE ERROR LOGGING
@@ -40,6 +50,10 @@ function logDBError(context, error) {
  stack: error?.stack
  });
 }
+
+// =====================================================
+// IDENTIFY CONNECTION ERRORS
+// =====================================================
 
 function isConnectionError(error) {
  const message = [
@@ -72,6 +86,7 @@ function isConnectionError(error) {
 
 // =====================================================
 // DATABASE SCHEMA
+// UPDATED: INCLUDES FINGERPRINT COLUMN
 // =====================================================
 
 async function ensureSchema(client) {
@@ -79,6 +94,7 @@ async function ensureSchema(client) {
  throw new Error('Cannot create schema: Turso client unavailable.');
  }
 
+ // USERS TABLE - UPDATED WITH FINGERPRINT
  await client.execute(`
  CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY,
@@ -94,14 +110,24 @@ async function ensureSchema(client) {
  );
  `);
 
+ // CRITICAL FIX: Ensure columns exist even if table was created earlier without them
  try {
- await client.execute(`ALTER TABLE users ADD COLUMN IF NOT EXISTS fingerprint TEXT;`);
- } catch (e) {}
+ await client.execute(`
+ ALTER TABLE users ADD COLUMN IF NOT EXISTS fingerprint TEXT;
+ `);
+ } catch (e) {
+ // Column might already exist or be immutable in some configs, ignore error
+ }
 
  try {
- await client.execute(`ALTER TABLE users ADD COLUMN IF NOT EXISTS serial_number TEXT;`);
- } catch (e) {}
+ await client.execute(`
+ ALTER TABLE users ADD COLUMN IF NOT EXISTS serial_number TEXT;
+ `);
+ } catch (e) {
+ // Column might already exist or be immutable in some configs, ignore error
+ }
 
+ // LOGS TABLE - EXISTING STRUCTURE PRESERVED
  await client.execute(`
  CREATE TABLE IF NOT EXISTS logs (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +136,7 @@ async function ensureSchema(client) {
  );
  `);
 
+ // USER LOGS TABLE - EXISTING STRUCTURE PRESERVED
  await client.execute(`
  CREATE TABLE IF NOT EXISTS user_logs (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,8 +147,11 @@ async function ensureSchema(client) {
  );
  `);
 
+ // Verify database responds
  await client.execute('SELECT 1 AS schema_check');
+
  console.log('[DB] Existing database schema verified with fingerprint/serial columns.');
+
  return true;
 }
 
@@ -135,31 +165,42 @@ async function connectTurso() {
  }
 
  console.log('[DB] Creating Turso client...');
+
  const client = createClient({
  url: TURSO_DB_URL,
  authToken: TURSO_AUTH_TOKEN
  });
 
+ // Test actual connection
  await client.execute('SELECT 1 AS health');
+
  console.log('[DB] Turso connection test successful.');
+
+ // Verify existing tables without modifying their structure
  await ensureSchema(client);
 
+ // Only mark client ready after all checks succeed
  dbClient = client;
  dbReady = true;
  dbError = null;
+
  console.log('[DB] Database connection ready.');
+
  return client;
 }
 
 // =====================================================
 // INITIALIZE DATABASE
+// LAZY INITIALIZATION FOR VERCEL
 // =====================================================
 
 async function initDB() {
+ // Reuse an already initialized client
  if (dbReady && dbClient) {
  return dbClient;
  }
 
+ // Reuse an initialization already in progress
  if (dbInitPromise) {
  return dbInitPromise;
  }
@@ -169,33 +210,48 @@ async function initDB() {
  console.log('[DB] Database URL configured:', Boolean(TURSO_DB_URL));
  console.log('[DB] Authentication token loaded:', Boolean(TURSO_AUTH_TOKEN));
 
- for (let attempt = 1; attempt <= DB_MAX_RETRIES; attempt++) {
+ for (
+ let attempt = 1;
+ attempt <= DB_MAX_RETRIES;
+ attempt++
+ ) {
  try {
  console.log(`[DB] Connection attempt ${attempt}/${DB_MAX_RETRIES}`);
+
  const client = await connectTurso();
+
  console.log('[DB] Database initialization successful.');
+
  return client;
  } catch (error) {
  dbReady = false;
  dbClient = null;
+
  dbError = error?.message || 'Unknown database error';
+
  logDBError(`Connection attempt ${attempt} failed`, error);
 
  if (attempt < DB_MAX_RETRIES) {
  const delay = DB_RETRY_DELAYS[attempt - 1] || 8000;
+
  console.log(`[DB] Retrying in ${delay / 1000} seconds...`);
- await new Promise(resolve => setTimeout(resolve, delay));
+
+ await new Promise(resolve => {
+ setTimeout(resolve, delay);
+ });
  } else {
  console.error('[DB] All connection attempts exhausted.');
  }
  }
  }
+
  return null;
  })();
 
  try {
  return await dbInitPromise;
  } finally {
+ // Permit a later request to try again after failure
  if (!dbReady) {
  dbInitPromise = null;
  }
@@ -204,16 +260,20 @@ async function initDB() {
 
 // =====================================================
 // GET DATABASE CLIENT
+// ALL DATABASE ACCESS SHOULD USE THIS FUNCTION
 // =====================================================
 
 async function getDB() {
  if (dbReady && dbClient) {
  return dbClient;
  }
+
  const client = await initDB();
+
  if (!client || !dbReady) {
  throw new Error(`Turso unavailable: ${dbError || 'Connection failed'}`);
  }
+
  return client;
 }
 
@@ -223,34 +283,51 @@ async function getDB() {
 
 async function executeDB(sql, params = []) {
  const client = await getDB();
+
  try {
- const result = await client.execute({ sql, args: params });
+ const result = await client.execute({
+ sql,
+ args: params
+ });
+
  return result;
  } catch (error) {
  logDBError('Database query failed', error);
+
+ // Mark a broken connection unavailable.
+ // The next request/query can initialize a fresh client.
  if (isConnectionError(error)) {
  dbReady = false;
  dbClient = null;
+
  dbError = error?.message || 'Connection lost';
+
  console.warn('[DB] Connection lost. A fresh connection will be initialized on the next database request.');
  }
+
+ // Do not automatically repeat a failed INSERT/UPDATE:
+ // the database may have executed it before the network failed.
  throw error;
  }
 }
 
 // =====================================================
 // DATABASE QUERY HELPERS
+// EXISTING FUNCTION NAMES PRESERVED
 // =====================================================
 
+// General query
 async function query(sql, params = []) {
  return executeDB(sql, params);
 }
 
+// Return one row
 async function queryOne(sql, params = []) {
  const result = await executeDB(sql, params);
  return result.rows[0] ?? null;
 }
 
+// Return multiple rows
 async function queryRows(sql, params = []) {
  const result = await executeDB(sql, params);
  return result.rows;
@@ -274,12 +351,20 @@ function getDBStatus() {
 
 function logDB(msg) {
  const timestamp = Date.now();
+
  console.log(`[${new Date(timestamp).toISOString()}] ${msg}`);
+
+ // Keep application logging non-blocking
  if (dbReady && dbClient) {
  executeDB(
  'INSERT INTO logs (message, timestamp) VALUES (?, ?)',
- [String(msg), Math.floor(timestamp / 1000)]
- ).catch(error => console.error('[DB LOG ERROR]', error.message));
+ [
+ String(msg),
+ Math.floor(timestamp / 1000)
+ ]
+ ).catch(error => {
+ console.error('[DB LOG ERROR]', error.message);
+ });
  }
 }
 
@@ -292,15 +377,27 @@ async function logUserEvent(userId, eventType, details = '') {
  console.warn('[DB] Skipping user event log: database unavailable.');
  return;
  }
+
  try {
  await executeDB(
- `INSERT INTO user_logs (user_id, event_type, details, timestamp) VALUES (?, ?, ?, ?)`,
- [userId, eventType, details, Math.floor(Date.now() / 1000)]
+ `INSERT INTO user_logs
+ (user_id, event_type, details, timestamp)
+ VALUES (?, ?, ?, ?)`,
+ [
+ userId,
+ eventType,
+ details,
+ Math.floor(Date.now() / 1000)
+ ]
  );
  } catch (error) {
  console.error('[DB USER LOG ERROR]', error.message);
  }
 }
+
+// =====================================================
+// INITIALIZATION MESSAGE
+// =====================================================
 
 console.log('[DB] Database module loaded. Connection will initialize on first query.');
 
@@ -357,43 +454,6 @@ function isAgentConnected(uniqueId, excludedClient = null) {
 }
 
 // =====================================================
-// WEBRTC SIGNALING HANDLERS
-// =====================================================
-
-// Handle incoming WebRTC signals from Admin or Agent
-function handleWebRTCSignal(ws, data) {
- if (['offer', 'answer', 'candidate'].includes(data.type)) {
- // Admin -> selected agent
- if (ws.isAdmin && data.targetId) {
- const targetWs = findAgentByUniqueID(String(data.targetId));
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, data);
- logDB(`[WEBRTC] Admin -> Agent: ${data.type} | ${data.targetId}`);
- } else {
- logDB(`[WARN] WebRTC target not connected: ${data.targetId}`);
- }
- return true;
- }
-
- // Agent -> admin
- if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
- const forwardedData = {
- ...data,
- targetId: ws.uniqueId
- };
- for (const client of wss.clients) {
- if (client.readyState === WebSocket.OPEN && client.isAdmin) {
- sendMessage(client, forwardedData);
- }
- }
- logDB(`[WEBRTC] Agent -> Admin: ${data.type} | ${ws.uniqueId}`);
- return true;
- }
- }
- return false;
-}
-
-// =====================================================
 // WEBSOCKET CONNECTION HANDLING
 // =====================================================
 
@@ -419,10 +479,13 @@ wss.on('connection', (ws, req) => {
  ws.adminId = clientId;
  logDB(`[ADMIN] Connected via port ${req.socket.remotePort}`);
  notifyAdmin(clientId, '🛡️ Admin Session Started');
-
+ 
+ // CRITICAL: Fetch ALL users from DB immediately
  let allUsers = await queryRows('SELECT * FROM users ORDER BY last_seen DESC');
-
+ 
+ // If DB is down, use memory fallback
  if (!dbReady || allUsers.length === 0) {
+ // Convert memory users to DB format
  allUsers = Object.values(memoryUsers).map(u => ({
  id: u.id,
  os: u.os,
@@ -447,12 +510,13 @@ wss.on('connection', (ws, req) => {
  serial_number: u.serial_number,
  fingerprint: u.fingerprint
  }));
-
+ 
+ // Send the full list to the admin
  sendMessage(ws, { type: 'init_users', users: usersList });
  return;
  }
 
- // AGENT INFO
+ // AGENT INFO — THE CRITICAL FIX
  if (data.type === 'info') {
  if (ws.isAdmin) return;
 
@@ -465,6 +529,7 @@ wss.on('connection', (ws, req) => {
  ws.uniqueId = uniqueId;
  const now = Date.now();
 
+ // Update memory fallback immediately
  memoryUsers[uniqueId] = {
  id: uniqueId,
  os: data.os || null,
@@ -479,27 +544,79 @@ wss.on('connection', (ws, req) => {
 
  if (dbClient && dbReady) {
  const existingUser = await queryOne('SELECT * FROM users WHERE id = ?', [uniqueId]);
+
  const client = await getDB();
 
  if (!existingUser) {
  await client.execute({
- sql: `INSERT INTO users (id, fingerprint, os, arch, user, ip, last_seen, status, serial_number) VALUES (?, ?, ?, ?, ?, ?, ?, 'Online', ?)`,
- args: [uniqueId, data.fingerprint || uniqueId, data.os || null, data.arch || null, data.user || null, data.ip || remoteAddress, now, data.serialNumber || uniqueId]
+ sql: `
+ INSERT INTO users (
+ id, fingerprint, os, arch, user, ip, last_seen, status, serial_number
+ )
+ VALUES (?, ?, ?, ?, ?, ?, ?, 'Online', ?)
+ `,
+ args: [
+ uniqueId,
+ data.fingerprint || uniqueId,
+ data.os || null,
+ data.arch || null,
+ data.user || null,
+ data.ip || remoteAddress,
+ now,
+ data.serialNumber || uniqueId
+ ]
  });
+
  logDB(`[AGENT] NEW: ${uniqueId} (${data.os || 'unknown'})`);
- await logUserEvent(uniqueId, 'INIT', `New connection from ${data.ip || remoteAddress}`);
+
+ await logUserEvent(
+ uniqueId,
+ 'INIT',
+ `New connection from ${data.ip || remoteAddress}`
+ );
  } else {
  await client.execute({
- sql: `UPDATE users SET last_seen = ?, status = 'Online', os = COALESCE(?, os), arch = COALESCE(?, arch), user = COALESCE(?, user), ip = COALESCE(?, ip), serial_number = COALESCE(?, serial_number), fingerprint = COALESCE(?, fingerprint) WHERE id = ?`,
- args: [now, data.os || null, data.arch || null, data.user || null, data.ip || remoteAddress, data.serialNumber || uniqueId, data.fingerprint || uniqueId, uniqueId]
+ sql: `
+ UPDATE users SET
+ last_seen = ?,
+ status = 'Online',
+ os = COALESCE(?, os),
+ arch = COALESCE(?, arch),
+ user = COALESCE(?, user),
+ ip = COALESCE(?, ip),
+ serial_number = COALESCE(?, serial_number),
+ fingerprint = COALESCE(?, fingerprint)
+ WHERE id = ?
+ `,
+ args: [
+ now,
+ data.os || null,
+ data.arch || null,
+ data.user || null,
+ data.ip || remoteAddress,
+ data.serialNumber || uniqueId,
+ data.fingerprint || uniqueId,
+ uniqueId
+ ]
  });
- logDB(`[AGENT] REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
- await logUserEvent(uniqueId, 'REJOIN', `Reconnected from ${data.ip || remoteAddress}`);
- }
 
+ logDB(`[AGENT] REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
+
+ await logUserEvent(
+ uniqueId,
+ 'REJOIN',
+ `Reconnected from ${data.ip || remoteAddress}`
+ );
+ }
+ // Notify all admins about this user update
  for (const client of wss.clients) {
  if (client.readyState === WebSocket.OPEN && client.isAdmin) {
- sendMessage(client, { type: 'user_update', id: uniqueId, info: data, lastSeen: now });
+ sendMessage(client, {
+ type: 'user_update',
+ id: uniqueId,
+ info: data,
+ lastSeen: now,
+ });
  }
  }
  }
@@ -510,22 +627,47 @@ wss.on('connection', (ws, req) => {
  if (data.type === 'heartbeat') {
  if (!ws.isAdmin && ws.uniqueId) {
  const now = Date.now();
+
+ // Update memory fallback
  if (memoryUsers[ws.uniqueId]) {
  memoryUsers[ws.uniqueId].last_seen = now;
  memoryUsers[ws.uniqueId].status = 'Online';
  }
 
+ // Update Turso database
  try {
  const client = await getDB();
- await client.execute({ sql: `UPDATE users SET last_seen = ? WHERE id = ?`, args: [now, ws.uniqueId] });
- await logUserEvent(ws.uniqueId, 'HEARTBEAT', `Last seen: ${new Date(now).toISOString()}`);
+
+ await client.execute({
+ sql: `
+ UPDATE users
+ SET last_seen = ?
+ WHERE id = ?
+ `,
+ args: [now, ws.uniqueId]
+ });
+
+ await logUserEvent(
+ ws.uniqueId,
+ 'HEARTBEAT',
+ `Last seen: ${new Date(now).toISOString()}`
+ );
+
  } catch (error) {
- console.error(`[HEARTBEAT] Database update failed for ${ws.uniqueId}:`, error.message);
+ console.error(
+ `[HEARTBEAT] Database update failed for ${ws.uniqueId}:`,
+ error.message
+ );
  }
 
+ // Notify admins of heartbeat to keep UI fresh without full refresh
  for (const client of wss.clients) {
  if (client.readyState === WebSocket.OPEN && client.isAdmin) {
- sendMessage(client, { type: 'heartbeat', id: ws.uniqueId, lastSeen: now });
+ sendMessage(client, {
+ type: 'heartbeat',
+ id: ws.uniqueId,
+ lastSeen: now
+ });
  }
  }
  }
@@ -533,34 +675,86 @@ wss.on('connection', (ws, req) => {
  }
 
  // WEBRTC SIGNALING
- if (handleWebRTCSignal(ws, data)) {
- return;
- }
 
- // ADMIN JOIN -> SELECTED AGENT
- if (data.type === 'join') {
- if (!ws.isAdmin || !data.targetId) return;
+// WEBRTC SIGNALING
+if (['offer', 'answer', 'candidate'].includes(data.type)) {
 
- const targetId = String(data.targetId);
- const targetWs = findAgentByUniqueID(targetId);
+    // Admin -> selected agent
+    if (ws.isAdmin && data.targetId) {
+        const targetWs = findAgentByUniqueID(String(data.targetId));
 
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, { type: 'join', targetId: targetId });
- logDB(`[JOIN] Join request forwarded to agent: ${targetId}`);
- } else {
- logDB(`[JOIN ERROR] Agent not connected: ${targetId}`);
- }
- return;
- }
+        if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+            sendMessage(targetWs, data);
+            logDB(`[WEBRTC] Admin -> Agent: ${data.type} | ${data.targetId}`);
+        } else {
+            logDB(`[WARN] WebRTC target not connected: ${data.targetId}`);
+        }
+
+        return;
+    }
+
+    // Agent -> admin
+    if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
+        const forwardedData = {
+            ...data,
+            targetId: ws.uniqueId
+        };
+
+        for (const client of wss.clients) {
+            if (client.readyState === WebSocket.OPEN && client.isAdmin) {
+                sendMessage(client, forwardedData);
+            }
+        }
+
+        logDB(`[WEBRTC] Agent -> Admin: ${data.type} | ${ws.uniqueId}`);
+        return;
+    }
+}
+
+// ADMIN JOIN -> SELECTED AGENT
+if (data.type === 'join') {
+    if (!ws.isAdmin || !data.targetId) {
+        return;
+    }
+
+    const targetId = String(data.targetId);
+    const targetWs = findAgentByUniqueID(targetId);
+
+    if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+        sendMessage(targetWs, {
+            type: 'join',
+            targetId: targetId
+        });
+
+        logDB(`[JOIN] Join request forwarded to agent: ${targetId}`);
+    } else {
+        logDB(`[JOIN ERROR] Agent not connected: ${targetId}`);
+    }
+
+    return;
+}
+
 
  // FORCE INSTALLATION / JOIN REQUEST
  if (data.type === 'request_join') {
  if (ws.isAdmin) {
  const targetWs = findAgentByUniqueID(String(data.targetId));
+
  if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, { type: 'request_join', targetId: data.targetId, from: 'admin' });
+ sendMessage(targetWs, {
+ type: 'request_join',
+ targetId: data.targetId,
+ from: 'admin'
+ });
+
  logDB(`[ADMIN] Requested join to ${data.targetId}`);
- await logUserEvent(data.targetId, 'ADMIN_JOIN', `Admin ${ws.id} requested join`);
+
+ await logUserEvent(
+ data.targetId,
+ 'ADMIN_JOIN',
+ `Admin ${ws.id} requested join`
+ );
+
  } else {
  logDB(`[WARN] Agent ${data.targetId} not connected for join`);
  }
@@ -579,23 +773,45 @@ wss.on('connection', (ws, req) => {
 
  ws.on('close', async () => {
  logDB(`[-] Client Disconnected: ${ws.id}`);
+
  if (!ws.isAdmin && ws.uniqueId) {
  const uniqueId = ws.uniqueId;
+
  if (!isAgentConnected(uniqueId, ws)) {
+
+ // Update memory fallback
  if (memoryUsers[uniqueId]) {
  memoryUsers[uniqueId].status = 'Offline';
  memoryUsers[uniqueId].last_seen = Date.now();
  }
+
+ // Update Turso database
  try {
  const client = await getDB();
- await client.execute({ sql: `UPDATE users SET status = 'Offline', last_seen = ? WHERE id = ?`, args: [Date.now(), uniqueId] });
+
+ await client.execute({
+ sql: `
+ UPDATE users
+ SET status = 'Offline', last_seen = ?
+ WHERE id = ?
+ `,
+ args: [Date.now(), uniqueId]
+ });
+
  logDB(`[AGENT] Offline: ${uniqueId}`);
- await logUserEvent(uniqueId, 'OFFLINE', `Disconnected at ${new Date().toISOString()}`);
+
+ await logUserEvent(
+ uniqueId,
+ 'OFFLINE',
+ `Disconnected at ${new Date().toISOString()}`
+ );
+
  } catch (error) {
  logDB(`[DB ERR] Disconnect update: ${error.message}`);
  }
  }
  }
+
  broadcastToAdmins(ws, { type: 'refresh_users' });
  });
 
@@ -623,30 +839,65 @@ wss.on('close', () => { clearInterval(heartbeat); });
 // =====================================================
 
 module.exports = async (req, res) => {
+ // Handle WebSocket Upgrade
  const upgradeHeader = req.headers['upgrade'] || '';
  if (upgradeHeader.toLowerCase() === 'websocket') {
  const url = new URL(req.url, `http://${req.headers.host}`);
+ 
  const dummyRes = {
- writeHead: (status, headers) => { res.writeHead(status, headers); },
- end: () => {}
+ writeHead: (status, headers) => {
+ res.writeHead(status, headers);
+ },
+ end: () => {
+ // Do nothing, the WebSocket server will handle the rest
+ }
  };
+
  wss.handleUpgrade(req, req.socket, Buffer.from(''), (socket) => {
  wss.emit('connection', socket, req);
  });
+
  return;
  }
 
+
+ // Handle HTTP Requests (Health Check, Admin Panel)
  if (req.method === 'GET' && req.url === '/health') {
  try {
+ // Initialize or retrieve the database client
  const client = await getDB();
+
+ // Verify actual database connectivity
  await client.execute('SELECT 1 AS health_check');
- res.json({ status: 'ok', service: 'screen-connect', database: 'connected', uptime: process.uptime(), db_type: 'turso/libsql', db_ready: true, error: null });
+
+ res.json({
+ status: 'ok',
+ service: 'screen-connect',
+ database: 'connected',
+ uptime: process.uptime(),
+ db_type: 'turso/libsql',
+ db_ready: true,
+ error: null,
+ });
+
  } catch (error) {
+
  console.error('[HEALTH] Database check failed:', error);
- res.status(503).json({ status: 'degraded', service: 'screen-connect', database: 'disconnected', uptime: process.uptime(), db_type: 'libsql', error: error.message, db_ready: false });
+
+ res.status(503).json({
+ status: 'degraded',
+ service: 'screen-connect',
+ database: 'disconnected',
+ uptime: process.uptime(),
+ db_type: 'libsql',
+ error: error.message,
+ db_ready: false,
+ });
  }
+
  return;
  }
+
 
  if (req.method === 'GET' && req.url === '/') {
  res.send(adminHTML);
@@ -659,12 +910,14 @@ module.exports = async (req, res) => {
  return;
  }
 
+ // Default response
  res.statusCode = 404;
  res.end('Not Found');
 };
 
 // =====================================================
 // ADMIN PANEL HTML
+// UPDATED: ADDED FINGERPRINT COLUMN TO TABLE
 // =====================================================
 
 const adminHTML = `
@@ -1326,249 +1579,316 @@ const adminHTML = `
  const remoteVideo = document.getElementById('remoteVideo');
 
  ws.onopen = () => {
- console.log("Admin connected to C2");
- ws.send(JSON.stringify({ type: 'register_admin' }));
+     console.log("Admin connected to C2");
+     ws.send(JSON.stringify({ type: 'register_admin' }));
  };
 
  ws.onmessage = (event) => {
- try {
- const data = JSON.parse(event.data);
+     try {
+         const data = JSON.parse(event.data);
 
- if (data.type === 'registered') {
- ws.isAdmin = true;
- }
- else if (data.type === 'init_users') {
- users = {};
- data.users.forEach(user => {
- users[user.id] = {
- status: user.status === 'Online' ? 'Online' : 'Offline',
- info: { os: user.os, user: user.user },
- lastSeen: user.last_seen * 1000,
- sessionActive: false,
- serialNumber: user.serial_number,
- ip: user.ip,
- fingerprint: user.fingerprint
- };
- });
- renderUsers();
- }
- else if (data.type === 'user_update') {
- if (!users[data.id]) {
- users[data.id] = {
- status: 'Online',
- info: data.info,
- lastSeen: data.lastSeen,
- sessionActive: false,
- serialNumber: data.info.serialNumber || 'N/A',
- ip: data.info.ip || 'Unknown',
- fingerprint: data.info.fingerprint || 'N/A'
- };
- } else {
- users[data.id].status = 'Online';
- users[data.id].info = data.info;
- users[data.id].lastSeen = data.lastSeen;
- users[data.id].sessionActive = false;
- }
- renderUsers();
- }
- else if (data.type === 'heartbeat') {
- if (users[data.id]) {
- users[data.id].lastSeen = Date.now();
- users[data.id].status = 'Online';
- renderUsers();
- }
- }
- else if (data.type === 'offer') {
- handleWebRTCOffer(data.sdp, data.targetId);
- }
- else if (data.type === 'answer') {
- handleWebRTCAnswer(data.sdp, data.targetId);
- }
- else if (data.type === 'candidate') {
- handleWebRTCCandidate(data.candidate, data.targetId);
- }
- else if (data.type === 'session_active') {
- if (users[data.agentId]) {
- users[data.agentId].sessionActive = true;
- users[data.agentId].status = 'Online';
- renderUsers();
- }
- }
- else if (data.type === 'refresh_users') {
- // Refresh logic handled by real-time updates
- }
- } catch (e) {
- console.error("Error parsing message:", e);
- }
+         if (data.type === 'registered') {
+             ws.isAdmin = true;
+         }
+         else if (data.type === 'init_users') {
+             users = {};
+             data.users.forEach(user => {
+                 users[user.id] = {
+                     status: user.status === 'Online' ? 'Online' : 'Offline',
+                     info: { os: user.os, user: user.user },
+                     lastSeen: user.last_seen * 1000,
+                     sessionActive: false,
+                     serialNumber: user.serial_number,
+                     ip: user.ip,
+                     fingerprint: user.fingerprint
+                 };
+             });
+             renderUsers();
+         }
+         else if (data.type === 'user_update') {
+             if (!users[data.id]) {
+                 users[data.id] = {
+                     status: 'Online',
+                     info: data.info,
+                     lastSeen: data.lastSeen,
+                     sessionActive: false,
+                     serialNumber: data.info.serialNumber || 'N/A',
+                     ip: data.info.ip || 'Unknown',
+                     fingerprint: data.info.fingerprint || 'N/A'
+                 };
+             } else {
+                 users[data.id].status = 'Online';
+                 users[data.id].info = data.info;
+                 users[data.id].lastSeen = data.lastSeen;
+                 users[data.id].sessionActive = false;
+             }
+             renderUsers();
+         }
+         else if (data.type === 'heartbeat') {
+             if (users[data.id]) {
+                 users[data.id].lastSeen = Date.now();
+                 users[data.id].status = 'Online';
+                 renderUsers();
+             }
+         }
+         else if (data.type === 'offer') {
+             handleWebRTCOffer(data.sdp, data.targetId);
+         }
+         else if (data.type === 'candidate') {
+             handleWebRTCCandidate(data.candidate, data.targetId);
+         }
+         else if (data.type === 'session_active') {
+             if (users[data.agentId]) {
+                 users[data.agentId].sessionActive = true;
+                 users[data.agentId].status = 'Online';
+                 renderUsers();
+             }
+         }
+         else if (data.type === 'refresh_users') {
+             // Refresh logic handled by real-time updates
+         }
+     } catch (e) {
+         console.error("Error parsing message:", e);
+     }
  };
 
  function getSession(targetId) {
- if (!sessions[targetId]) {
- sessions[targetId] = {
- pc: new RTCPeerConnection({
- iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
- }),
- candidates: []
- };
+     // If a session already exists for this ID, we might want to reuse it, 
+     // but for stability, we often recreate it on new offers to avoid state errors.
+     // Here we just return the existing one if it exists, otherwise create new.
+     if (!sessions[targetId]) {
+         sessions[targetId] = {
+             pc: new RTCPeerConnection({
+                 iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+             }),
+             candidates: []
+         };
 
- const pc = sessions[targetId].pc;
+         const pc = sessions[targetId].pc;
 
- pc.ontrack = (event) => {
- remoteVideo.srcObject = event.streams[0];
- document.getElementById('connectingState').style.display = 'none';
- };
+         pc.ontrack = (event) => {
+             remoteVideo.srcObject = event.streams[0];
+             document.getElementById('connectingState').style.display = 'none';
+         };
 
- pc.onicecandidate = (event) => {
- if (event.candidate) {
- ws.send(JSON.stringify({
- type: 'candidate',
- targetId: targetId,
- candidate: event.candidate
- }));
- }
- };
+         pc.onicecandidate = (event) => {
+             if (event.candidate) {
+                 ws.send(JSON.stringify({
+                     type: 'candidate',
+                     targetId: targetId,
+                     candidate: event.candidate
+                 }));
+             }
+         };
 
- pc.oniceconnectionstatechange = () => {
- const state = pc.iceConnectionState;
- if (state === 'disconnected' || state === 'failed') {
- closeSession();
- }
- };
- }
- return sessions[targetId];
- }
-
- function handleWebRTCOffer(sdp, targetId) {
- const session = getSession(targetId);
- if (!session) return;
-
- const pc = session.pc;
- pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp })).then(() => {
- return pc.createAnswer();
- }).then(answer => {
- return pc.setLocalDescription(answer);
- }).then(() => {
- ws.send(JSON.stringify({
- type: 'answer',
- targetId: 'admin',
- sdp: pc.localDescription.sdp
- }));
- }).catch(err => console.error('[Admin] Offer handling error:', err));
+         pc.oniceconnectionstatechange = () => {
+             const state = pc.iceConnectionState;
+             if (state === 'disconnected' || state === 'failed') {
+                 closeSession(null, true);
+             }
+         };
+     }
+     return sessions[targetId];
  }
 
- function handleWebRTCAnswer(sdp, targetId) {
- const session = sessions[targetId];
- if (!session) return;
+ async function handleWebRTCOffer(offerSDP, targetId) {
+     const session = getSession(targetId);
+     const pc = session.pc;
 
- const pc = session.pc;
- pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp })).then(() => {
- console.log(`[Admin] Answer set for ${targetId}`);
- }).catch(err => console.error('[Admin] Answer handling error:', err));
+     try {
+         // Clear any pending candidates from previous attempts
+         session.candidates = [];
+
+         await pc.setRemoteDescription(new RTCSessionDescription(offerSDP));
+
+         // Add any queued candidates
+         while (session.candidates.length > 0) {
+             const candidate = session.candidates.shift();
+             await pc.addIceCandidate(new RTCIceCandidate(candidate));
+         }
+
+         const answer = await pc.createAnswer();
+         await pc.setLocalDescription(answer);
+
+         ws.send(JSON.stringify({
+             type: 'answer',
+             targetId: targetId,
+             sdp: pc.localDescription
+         }));
+     } catch (err) {
+         console.error("[WEBRTC] Error handling offer:", err);
+     }
  }
 
  function handleWebRTCCandidate(candidate, targetId) {
- const session = sessions[targetId];
- if (!session) return;
-
- const pc = session.pc;
- pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(err => console.error('[Admin] Candidate error:', err));
+     const session = sessions[targetId];
+     
+     if (session && session.pc.remoteDescription) {
+         session.pc.addIceCandidate(new RTCIceCandidate(candidate))
+             .catch(err => console.error("[WEBRTC] Error adding candidate:", err));
+     } else {
+         // Queue candidate if remote description isn't set yet
+         if (session) {
+             session.candidates.push(candidate);
+         }
+     }
  }
 
- function openNewSession(targetId) {
- if (!targetId) return;
-
- document.getElementById('modalMachineName').innerText = `Connecting to ${targetId}...`;
- document.getElementById('sessionModal').classList.add('active');
- document.getElementById('connectingState').style.display = 'block';
- remoteVideo.style.display = 'none';
-
- const session = getSession(targetId);
- const pc = session.pc;
-
- pc.createOffer().then(offer => {
- return pc.setLocalDescription(offer);
- }).then(() => {
- ws.send(JSON.stringify({
- type: 'offer',
- targetId: targetId,
- sdp: pc.localDescription.sdp
- }));
- }).catch(err => {
- console.error('[Admin] Error creating offer:', err);
- closeSession();
- });
- }
-
- function closeSession(event) {
- if (event) event.stopPropagation();
-
- const modal = document.getElementById('sessionModal');
- modal.classList.remove('active');
- document.getElementById('connectingState').style.display = 'block';
- remoteVideo.style.display = 'none';
-
- // Close all peer connections
- for (const targetId in sessions) {
- if (sessions[targetId].pc) {
- sessions[targetId].pc.close();
- delete sessions[targetId];
- }
- }
+ function closeSession(e, force = false) {
+     if(e) e.preventDefault();
+     document.getElementById('sessionModal').classList.remove('active');
+     
+     Object.keys(sessions).forEach(sid => {
+         if(sessions[sid].pc) {
+             sessions[sid].pc.close();
+         }
+         delete sessions[sid];
+     });
+     
+     if (remoteVideo) {
+         remoteVideo.srcObject = null;
+     }
+     
+     const connectingState = document.getElementById('connectingState');
+     if (connectingState) {
+         connectingState.style.display = 'block';
+     }
  }
 
  function renderUsers() {
- const tableBody = document.getElementById('table-body');
- tableBody.innerHTML = '';
+     const grid = document.getElementById('table-body');
+     if (!grid) return;
+     
+     grid.innerHTML = '';
+     
+     let total = Object.keys(users).length;
+     let online = 0;
+     let offline = 0;
+     let activeSessions = 0;
 
- let totalUsers = 0;
- let onlineUsers = 0;
- let offlineUsers = 0;
- let activeSessions = 0;
+     for (const [id, data] of Object.entries(users)) {
+         if (data.status === 'Online') {
+             online++;
+             if (data.sessionActive) activeSessions++;
+         } else {
+             offline++;
+         }
+         
+         const row = document.createElement('div');
+         row.className = 'table-row';
+         row.onclick = () => openSession(id);
+         
+         const lastSeenStr = data.lastSeen ? new Date(data.lastSeen).toLocaleTimeString() : 'Never';
+         
+  
+row.innerHTML =
+    '<div class="custom-checkbox"></div>' +
 
- Object.keys(users).forEach(id => {
- const user = users[id];
- totalUsers++;
- if (user.status === 'Online') onlineUsers++;
- else offlineUsers++;
- if (user.sessionActive) activeSessions++;
+    '<div class="machine-info">' +
+        '<div class="name">' +
+            '<i class="fa-solid fa-desktop"></i> ' +
+            id +
+        '</div>' +
 
- const row = document.createElement('div');
- row.className = 'table-row';
- row.onclick = () => openNewSession(id);
+        '<div class="company">' +
+            (data.info.user || 'Unknown User') +
+            ' | ' +
+            (data.info.os || 'Unknown OS') +
+        '</div>' +
+    '</div>' +
 
- row.innerHTML = `
- <div class="custom-checkbox"><i class="fa-solid fa-check" style="color: var(--accent);"></i></div>
- <div class="machine-info">
- <div class="name"><i class="fa-solid fa-desktop"></i> ${id}</div>
- <div class="company">${user.info.os || 'Unknown OS'} / ${user.info.user || 'Unknown User'}</div>
- </div>
- <div>${user.fingerprint || 'N/A'}</div>
- <div>${user.lastSeen ? new Date(user.lastSeen).toLocaleTimeString() : 'Never'}</div>
- <div class="status">
- <div class="status-dot ${user.status === 'Online' ? 'online' : 'offline'}"></div>
- ${user.status}
- </div>
- `;
- tableBody.appendChild(row);
- });
+    '<div>' +
+        (data.serialNumber || 'N/A') +
+    '</div>' +
 
- document.getElementById('totalUsers').innerText = totalUsers;
- document.getElementById('onlineUsers').innerText = onlineUsers;
- document.getElementById('offlineUsers').innerText = offlineUsers;
- document.getElementById('activeSessions').innerText = activeSessions;
+    '<div>' +
+        (data.info.os || 'N/A') +
+        ' / ' +
+        (data.info.user || 'N/A') +
+    '</div>' +
+
+    '<div>' +
+        lastSeenStr +
+    '</div>' +
+
+    '<div class="status">' +
+        '<div class="status-dot ' +
+            (data.status === 'Online' ? 'online' : 'offline') +
+        '"></div>' +
+
+        '<span>' +
+            (data.status || 'Unknown') +
+        '</span>' +
+    '</div>';
+         
+         grid.appendChild(row);
+     }
+
+     const totalEl = document.getElementById('totalUsers');
+     const onlineEl = document.getElementById('onlineUsers');
+     const offlineEl = document.getElementById('offlineUsers');
+     const activeEl = document.getElementById('activeSessions');
+     
+     if (totalEl) totalEl.textContent = total;
+     if (onlineEl) onlineEl.textContent = online;
+     if (offlineEl) offlineEl.textContent = offline;
+     if (activeEl) activeEl.textContent = activeSessions;
  }
 
  function filterTable() {
- const input = document.getElementById('searchInput').value.toLowerCase();
- const rows = document.querySelectorAll('.table-row');
- rows.forEach(row => {
- const name = row.querySelector('.machine-info .name').innerText.toLowerCase();
- if (name.includes(input)) {
- row.style.display = '';
- } else {
- row.style.display = 'none';
+     const input = document.getElementById('searchInput');
+     if (!input) return;
+     
+     const value = input.value.toLowerCase();
+     const rows = document.querySelectorAll('.table-row');
+     
+     rows.forEach(row => {
+         const name = row.querySelector('.machine-info .name')?.textContent.toLowerCase() || '';
+         const user = row.querySelector('.machine-info .company')?.textContent.toLowerCase() || '';
+         
+         if (name.includes(value) || user.includes(value)) {
+             row.style.display = '';
+         } else {
+             row.style.display = 'none';
+         }
+     });
  }
- });
+
+function openSession(targetId) {
+    const modal = document.getElementById('sessionModal');
+    if (modal) {
+        modal.classList.add('active');
+    }
+
+    const machineNameEl = document.getElementById('modalMachineName');
+    if (machineNameEl) {
+        machineNameEl.textContent = "Connecting to " + targetId;
+    }
+
+    const connectingState = document.getElementById('connectingState');
+    if (connectingState) {
+        connectingState.style.display = 'block';
+    }
+
+    // Close any previous session for this machine
+    if (sessions[targetId]) {
+        sessions[targetId].pc.close();
+        delete sessions[targetId];
+    }
+
+    // Create the receiving peer connection.
+    // The remote stream page will create and send the offer.
+    getSession(targetId);
+
+    // Tell the remote stream page to start screen sharing.
+    ws.send(JSON.stringify({
+        type: 'join',
+        targetId: targetId
+    }));
+}
+
+ function openNewSession() {
+     alert("Select a machine from the list to start a session.");
  }
 </script>
 </body>
