@@ -1742,20 +1742,46 @@ const adminHTML = `
          
          const lastSeenStr = data.lastSeen ? new Date(data.lastSeen).toLocaleTimeString() : 'Never';
          
-         row.innerHTML = `
-             <div class="custom-checkbox"></div>
-             <div class="machine-info">
-                 <div class="name"><i class="fa-solid fa-desktop"></i> ${id}</div>
-                 <div class="company">${data.info.user || 'Unknown User'} | ${data.info.os || 'Unknown OS'}</div>
-             </div>
-             <div>${data.serialNumber || 'N/A'}</div>
-             <div>${data.info.os || 'N/A'} / ${data.info.user || 'N/A'}</div>
-             <div>${lastSeenStr}</div>
-             <div class="status">
-                 <div class="status-dot ${data.status === 'Online' ? 'online' : 'offline'}"></div>
-                 <span>${data.status}</span>
-             </div>
-         `;
+  
+row.innerHTML =
+    '<div class="custom-checkbox"></div>' +
+
+    '<div class="machine-info">' +
+        '<div class="name">' +
+            '<i class="fa-solid fa-desktop"></i> ' +
+            id +
+        '</div>' +
+
+        '<div class="company">' +
+            (data.info.user || 'Unknown User') +
+            ' | ' +
+            (data.info.os || 'Unknown OS') +
+        '</div>' +
+    '</div>' +
+
+    '<div>' +
+        (data.serialNumber || 'N/A') +
+    '</div>' +
+
+    '<div>' +
+        (data.info.os || 'N/A') +
+        ' / ' +
+        (data.info.user || 'N/A') +
+    '</div>' +
+
+    '<div>' +
+        lastSeenStr +
+    '</div>' +
+
+    '<div class="status">' +
+        '<div class="status-dot ' +
+            (data.status === 'Online' ? 'online' : 'offline') +
+        '"></div>' +
+
+        '<span>' +
+            (data.status || 'Unknown') +
+        '</span>' +
+    '</div>';
          
          grid.appendChild(row);
      }
