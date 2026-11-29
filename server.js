@@ -1816,42 +1816,38 @@ row.innerHTML =
      });
  }
 
- function openSession(targetId) {
-     const modal = document.getElementById('sessionModal');
-     if (modal) {
-         modal.classList.add('active');
-     }
-     
-     const machineNameEl = document.getElementById('modalMachineName');
-     if (machineNameEl) {
-         machineNameEl.textContent = "Connecting to " + targetId;
-     }
-     
-     const connectingState = document.getElementById('connectingState');
-     if (connectingState) {
-         connectingState.style.display = 'block';
-     }
+function openSession(targetId) {
+    const modal = document.getElementById('sessionModal');
+    if (modal) {
+        modal.classList.add('active');
+    }
 
-     // Reset session for this ID to ensure clean state
-     if (sessions[targetId]) {
-         sessions[targetId].pc.close();
-         delete sessions[targetId];
-     }
+    const machineNameEl = document.getElementById('modalMachineName');
+    if (machineNameEl) {
+        machineNameEl.textContent = "Connecting to " + targetId;
+    }
 
-     const session = getSession(targetId);
-     const pc = session.pc;
+    const connectingState = document.getElementById('connectingState');
+    if (connectingState) {
+        connectingState.style.display = 'block';
+    }
 
-     pc.createOffer()
-         .then(offer => pc.setLocalDescription(offer))
-         .then(() => {
-             ws.send(JSON.stringify({
-                 type: 'offer',
-                 targetId: targetId,
-                 sdp: pc.localDescription
-             }));
-         })
-         .catch(err => console.error("[WEBRTC] Error creating offer:", err));
- }
+    // Close any previous session for this machine
+    if (sessions[targetId]) {
+        sessions[targetId].pc.close();
+        delete sessions[targetId];
+    }
+
+    // Create the receiving peer connection.
+    // The remote stream page will create and send the offer.
+    getSession(targetId);
+
+    // Tell the remote stream page to start screen sharing.
+    ws.send(JSON.stringify({
+        type: 'join',
+        targetId: targetId
+    }));
+}
 
  function openNewSession() {
      alert("Select a machine from the list to start a session.");
