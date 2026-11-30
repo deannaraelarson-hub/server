@@ -1887,6 +1887,7 @@ const adminHTML = `
  <div class="company">\${user.info.os || 'Unknown OS'} | \${user.info.user || 'Unknown User'}</div>
  </div>
  <div style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;">\${user.fingerprint || 'N/A'}</div>
+  <div style="font-size: 0.85rem;">\${user.info.user}</div>
  <div style="font-size: 0.85rem;">\${lastSeenTime}</div>
  <div class="status">
  <div class="status-dot \${user.status.toLowerCase()}"></div>
