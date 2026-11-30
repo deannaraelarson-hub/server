@@ -6,7 +6,10 @@ const fs = require('fs');
 const os = require('os');
 
 // =====================================================
+
+// =====================================================
 // TURSO DATABASE SETUP - VERCEL OPTIMIZED
+// PRODUCTION RESILIENT CONNECTION MANAGEMENT
 // UPDATED SCHEMA WITH FINGERPRINT
 // =====================================================
 
@@ -14,9 +17,10 @@ const RAW_URL = process.env.TURSO_DATABASE_URL || '';
 const RAW_TOKEN = process.env.TURSO_AUTH_TOKEN || '';
 
 const TURSO_DB_URL = RAW_URL.trim();
+
 const TURSO_AUTH_TOKEN = RAW_TOKEN
- .replace(/^Bearer\s*/i, '')
- .trim();
+  .replace(/^Bearer\s*/i, '')
+  .trim();
 
 let dbClient = null;
 let dbReady = false;
@@ -28,27 +32,36 @@ let dbInitPromise = null;
 // Preserve existing in-memory variable
 const memoryUsers = {};
 
-// Connection initialization retries
-const DB_MAX_RETRIES = 4;
+// =====================================================
+// CONNECTION INITIALIZATION RETRIES
+// =====================================================
+
+const DB_MAX_RETRIES = 7;
 
 const DB_RETRY_DELAYS = [
- 1000,
- 2000,
- 4000
+  2000,
+  4000,
+  8000,
+  15000,
+  25000,
+  40000
 ];
+
+// Maximum random retry variation
+const DB_RETRY_JITTER = 1500;
 
 // =====================================================
 // DATABASE ERROR LOGGING
 // =====================================================
 
 function logDBError(context, error) {
- console.error(`[DB] ${context}:`, {
- message: error?.message,
- name: error?.name,
- code: error?.code || error?.cause?.code,
- cause: error?.cause?.message || error?.cause,
- stack: error?.stack
- });
+  console.error(`[DB] ${context}:`, {
+    message: error?.message,
+    name: error?.name,
+    code: error?.code || error?.cause?.code,
+    cause: error?.cause?.message || error?.cause,
+    stack: error?.stack
+  });
 }
 
 // =====================================================
@@ -56,32 +69,67 @@ function logDBError(context, error) {
 // =====================================================
 
 function isConnectionError(error) {
- const message = [
- error?.message,
- error?.cause?.message,
- error?.cause?.code,
- error?.code
- ]
- .filter(Boolean)
- .join(' ')
- .toLowerCase();
+  const messages = [];
 
- return [
- 'fetch failed',
- 'econnreset',
- 'econnrefused',
- 'econnaborted',
- 'etimedout',
- 'timeout',
- 'timed out',
- 'enotfound',
- 'eai_again',
- 'socket',
- 'network',
- 'connection reset',
- 'connection refused',
- 'und_err'
- ].some(term => message.includes(term));
+  let current = error;
+
+  // Inspect nested error causes
+  for (let i = 0; current && i < 5; i++) {
+    messages.push(
+      current.message,
+      current.code,
+      current.name
+    );
+
+    current = current.cause;
+  }
+
+  const message = messages
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return [
+    'fetch failed',
+    'econnreset',
+    'econnrefused',
+    'econnaborted',
+    'etimedout',
+    'timeout',
+    'timed out',
+    'enotfound',
+    'eai_again',
+    'socket',
+    'network',
+    'connection reset',
+    'connection refused',
+    'und_err',
+    'connection error',
+    'connection closed',
+    'socket hang up',
+    'dns',
+    'tls',
+    'ssl',
+    'temporary failure',
+    'too many requests',
+    'rate limit',
+    'service unavailable',
+    'bad gateway',
+    'gateway timeout'
+  ].some(term => message.includes(term));
+}
+
+// =====================================================
+// INVALIDATE FAILED DATABASE CONNECTION
+// =====================================================
+
+function invalidateDB(error) {
+  dbReady = false;
+  dbClient = null;
+
+  if (error) {
+    dbError = error?.message || 'Database connection lost';
+  }
 }
 
 // =====================================================
@@ -90,69 +138,91 @@ function isConnectionError(error) {
 // =====================================================
 
 async function ensureSchema(client) {
- if (!client) {
- throw new Error('Cannot create schema: Turso client unavailable.');
- }
+  if (!client) {
+    throw new Error(
+      'Cannot create schema: Turso client unavailable.'
+    );
+  }
 
- // USERS TABLE - UPDATED WITH FINGERPRINT
- await client.execute(`
- CREATE TABLE IF NOT EXISTS users (
- id TEXT PRIMARY KEY,
- fingerprint TEXT,
- os TEXT,
- arch TEXT,
- user TEXT,
- ip TEXT,
- last_seen INTEGER,
- status TEXT DEFAULT 'Offline',
- created_at INTEGER DEFAULT (strftime('%s', 'now')),
- serial_number TEXT
- );
- `);
+  // USERS TABLE - EXISTING STRUCTURE PRESERVED
 
- // CRITICAL FIX: Ensure columns exist even if table was created earlier without them
- try {
- await client.execute(`
- ALTER TABLE users ADD COLUMN IF NOT EXISTS fingerprint TEXT;
- `);
- } catch (e) {
- // Column might already exist or be immutable in some configs, ignore error
- }
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      fingerprint TEXT,
+      os TEXT,
+      arch TEXT,
+      user TEXT,
+      ip TEXT,
+      last_seen INTEGER,
+      status TEXT DEFAULT 'Offline',
+      created_at INTEGER DEFAULT (strftime('%s', 'now')),
+      serial_number TEXT
+    );
+  `);
 
- try {
- await client.execute(`
- ALTER TABLE users ADD COLUMN IF NOT EXISTS serial_number TEXT;
- `);
- } catch (e) {
- // Column might already exist or be immutable in some configs, ignore error
- }
+  // Check existing columns before migration.
+  // This avoids silently ignoring genuine migration errors.
 
- // LOGS TABLE - EXISTING STRUCTURE PRESERVED
- await client.execute(`
- CREATE TABLE IF NOT EXISTS logs (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- message TEXT,
- timestamp INTEGER DEFAULT (strftime('%s', 'now'))
- );
- `);
+  const columns = await client.execute(
+    'PRAGMA table_info(users)'
+  );
 
- // USER LOGS TABLE - EXISTING STRUCTURE PRESERVED
- await client.execute(`
- CREATE TABLE IF NOT EXISTS user_logs (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- user_id TEXT,
- event_type TEXT,
- details TEXT,
- timestamp INTEGER DEFAULT (strftime('%s', 'now'))
- );
- `);
+  const existingColumns = new Set(
+    columns.rows.map(row => row.name)
+  );
 
- // Verify database responds
- await client.execute('SELECT 1 AS schema_check');
+  // FINGERPRINT COLUMN
 
- console.log('[DB] Existing database schema verified with fingerprint/serial columns.');
+  if (!existingColumns.has('fingerprint')) {
+    await client.execute(`
+      ALTER TABLE users ADD COLUMN fingerprint TEXT;
+    `);
 
- return true;
+    console.log('[DB] Added fingerprint column.');
+  }
+
+  // SERIAL NUMBER COLUMN
+
+  if (!existingColumns.has('serial_number')) {
+    await client.execute(`
+      ALTER TABLE users ADD COLUMN serial_number TEXT;
+    `);
+
+    console.log('[DB] Added serial_number column.');
+  }
+
+  // LOGS TABLE - EXISTING STRUCTURE PRESERVED
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message TEXT,
+      timestamp INTEGER DEFAULT (strftime('%s', 'now'))
+    );
+  `);
+
+  // USER LOGS TABLE - EXISTING STRUCTURE PRESERVED
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS user_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT,
+      event_type TEXT,
+      details TEXT,
+      timestamp INTEGER DEFAULT (strftime('%s', 'now'))
+    );
+  `);
+
+  // VERIFY DATABASE RESPONDS
+
+  await client.execute('SELECT 1 AS schema_check');
+
+  console.log(
+    '[DB] Existing database schema verified with fingerprint/serial columns.'
+  );
+
+  return true;
 }
 
 // =====================================================
@@ -160,33 +230,40 @@ async function ensureSchema(client) {
 // =====================================================
 
 async function connectTurso() {
- if (!TURSO_DB_URL || !TURSO_AUTH_TOKEN) {
- throw new Error('Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN.');
- }
+  if (!TURSO_DB_URL || !TURSO_AUTH_TOKEN) {
+    throw new Error(
+      'Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN.'
+    );
+  }
 
- console.log('[DB] Creating Turso client...');
+  console.log('[DB] Creating Turso client...');
 
- const client = createClient({
- url: TURSO_DB_URL,
- authToken: TURSO_AUTH_TOKEN
- });
+  const client = createClient({
+    url: TURSO_DB_URL,
+    authToken: TURSO_AUTH_TOKEN
+  });
 
- // Test actual connection
- await client.execute('SELECT 1 AS health');
+  // Test actual connection
 
- console.log('[DB] Turso connection test successful.');
+  await client.execute('SELECT 1 AS health');
 
- // Verify existing tables without modifying their structure
- await ensureSchema(client);
+  console.log(
+    '[DB] Turso connection test successful.'
+  );
 
- // Only mark client ready after all checks succeed
- dbClient = client;
- dbReady = true;
- dbError = null;
+  // Verify existing schema
 
- console.log('[DB] Database connection ready.');
+  await ensureSchema(client);
 
- return client;
+  // Only mark client ready after all checks succeed
+
+  dbClient = client;
+  dbReady = true;
+  dbError = null;
+
+  console.log('[DB] Database connection ready.');
+
+  return client;
 }
 
 // =====================================================
@@ -195,67 +272,107 @@ async function connectTurso() {
 // =====================================================
 
 async function initDB() {
- // Reuse an already initialized client
- if (dbReady && dbClient) {
- return dbClient;
- }
 
- // Reuse an initialization already in progress
- if (dbInitPromise) {
- return dbInitPromise;
- }
+  // Reuse an already initialized client
 
- dbInitPromise = (async () => {
- console.log('[DB] Starting database initialization...');
- console.log('[DB] Database URL configured:', Boolean(TURSO_DB_URL));
- console.log('[DB] Authentication token loaded:', Boolean(TURSO_AUTH_TOKEN));
+  if (dbReady && dbClient) {
+    return dbClient;
+  }
 
- for (
- let attempt = 1;
- attempt <= DB_MAX_RETRIES;
- attempt++
- ) {
- try {
- console.log(`[DB] Connection attempt ${attempt}/${DB_MAX_RETRIES}`);
+  // Reuse initialization already in progress
 
- const client = await connectTurso();
+  if (dbInitPromise) {
+    return dbInitPromise;
+  }
 
- console.log('[DB] Database initialization successful.');
+  dbInitPromise = (async () => {
 
- return client;
- } catch (error) {
- dbReady = false;
- dbClient = null;
+    console.log('[DB] Starting database initialization...');
 
- dbError = error?.message || 'Unknown database error';
+    console.log(
+      '[DB] Database URL configured:',
+      Boolean(TURSO_DB_URL)
+    );
 
- logDBError(`Connection attempt ${attempt} failed`, error);
+    console.log(
+      '[DB] Authentication token loaded:',
+      Boolean(TURSO_AUTH_TOKEN)
+    );
 
- if (attempt < DB_MAX_RETRIES) {
- const delay = DB_RETRY_DELAYS[attempt - 1] || 8000;
+    for (
+      let attempt = 1;
+      attempt <= DB_MAX_RETRIES;
+      attempt++
+    ) {
 
- console.log(`[DB] Retrying in ${delay / 1000} seconds...`);
+      try {
 
- await new Promise(resolve => {
- setTimeout(resolve, delay);
- });
- } else {
- console.error('[DB] All connection attempts exhausted.');
- }
- }
- }
+        console.log(
+          `[DB] Connection attempt ${attempt}/${DB_MAX_RETRIES}`
+        );
 
- return null;
- })();
+        const client = await connectTurso();
 
- try {
- return await dbInitPromise;
- } finally {
- // Permit a later request to try again after failure
- if (!dbReady) {
- dbInitPromise = null;
- }
- }
+        console.log(
+          '[DB] Database initialization successful.'
+        );
+
+        return client;
+
+      } catch (error) {
+
+        invalidateDB(error);
+
+        logDBError(
+          `Connection attempt ${attempt} failed`,
+          error
+        );
+
+        if (attempt < DB_MAX_RETRIES) {
+
+          const baseDelay =
+            DB_RETRY_DELAYS[attempt - 1] || 60000;
+
+          const jitter = Math.floor(
+            Math.random() * DB_RETRY_JITTER
+          );
+
+          const delay = baseDelay + jitter;
+
+          console.warn(
+            `[DB] Retrying in ${(delay / 1000).toFixed(1)} seconds...`
+          );
+
+          await new Promise(resolve => {
+            setTimeout(resolve, delay);
+          });
+
+        } else {
+
+          console.error(
+            '[DB] All connection attempts exhausted.'
+          );
+
+        }
+      }
+    }
+
+    return null;
+
+  })();
+
+  try {
+
+    return await dbInitPromise;
+
+  } finally {
+
+    // Always release initialization lock.
+    // A future request can attempt recovery.
+
+    dbInitPromise = null;
+
+  }
 }
 
 // =====================================================
@@ -264,17 +381,20 @@ async function initDB() {
 // =====================================================
 
 async function getDB() {
- if (dbReady && dbClient) {
- return dbClient;
- }
 
- const client = await initDB();
+  if (dbReady && dbClient) {
+    return dbClient;
+  }
 
- if (!client || !dbReady) {
- throw new Error(`Turso unavailable: ${dbError || 'Connection failed'}`);
- }
+  const client = await initDB();
 
- return client;
+  if (!client || !dbReady) {
+    throw new Error(
+      `Turso unavailable: ${dbError || 'Connection failed'}`
+    );
+  }
+
+  return client;
 }
 
 // =====================================================
@@ -282,33 +402,43 @@ async function getDB() {
 // =====================================================
 
 async function executeDB(sql, params = []) {
- const client = await getDB();
 
- try {
- const result = await client.execute({
- sql,
- args: params
- });
+  const client = await getDB();
 
- return result;
- } catch (error) {
- logDBError('Database query failed', error);
+  try {
 
- // Mark a broken connection unavailable.
- // The next request/query can initialize a fresh client.
- if (isConnectionError(error)) {
- dbReady = false;
- dbClient = null;
+    const result = await client.execute({
+      sql,
+      args: params
+    });
 
- dbError = error?.message || 'Connection lost';
+    return result;
 
- console.warn('[DB] Connection lost. A fresh connection will be initialized on the next database request.');
- }
+  } catch (error) {
 
- // Do not automatically repeat a failed INSERT/UPDATE:
- // the database may have executed it before the network failed.
- throw error;
- }
+    logDBError(
+      'Database query failed',
+      error
+    );
+
+    // Invalidate broken connections.
+    // The next database request will reconnect.
+
+    if (isConnectionError(error)) {
+
+      invalidateDB(error);
+
+      console.warn(
+        '[DB] Connection lost. A fresh connection will be initialized on the next database request.'
+      );
+
+    }
+
+    // Never automatically repeat writes.
+    // A query may have completed before its response was lost.
+
+    throw error;
+  }
 }
 
 // =====================================================
@@ -316,21 +446,26 @@ async function executeDB(sql, params = []) {
 // EXISTING FUNCTION NAMES PRESERVED
 // =====================================================
 
-// General query
+// GENERAL QUERY
+
 async function query(sql, params = []) {
- return executeDB(sql, params);
+  return executeDB(sql, params);
 }
 
-// Return one row
+// RETURN ONE ROW
+
 async function queryOne(sql, params = []) {
- const result = await executeDB(sql, params);
- return result.rows[0] ?? null;
+  const result = await executeDB(sql, params);
+
+  return result.rows[0] ?? null;
 }
 
-// Return multiple rows
+// RETURN MULTIPLE ROWS
+
 async function queryRows(sql, params = []) {
- const result = await executeDB(sql, params);
- return result.rows;
+  const result = await executeDB(sql, params);
+
+  return result.rows;
 }
 
 // =====================================================
@@ -338,11 +473,11 @@ async function queryRows(sql, params = []) {
 // =====================================================
 
 function getDBStatus() {
- return {
- ready: dbReady,
- connected: Boolean(dbClient && dbReady),
- error: dbError
- };
+  return {
+    ready: dbReady,
+    connected: Boolean(dbClient && dbReady),
+    error: dbError
+  };
 }
 
 // =====================================================
@@ -350,56 +485,84 @@ function getDBStatus() {
 // =====================================================
 
 function logDB(msg) {
- const timestamp = Date.now();
 
- console.log(`[${new Date(timestamp).toISOString()}] ${msg}`);
+  const timestamp = Date.now();
 
- // Keep application logging non-blocking
- if (dbReady && dbClient) {
- executeDB(
- 'INSERT INTO logs (message, timestamp) VALUES (?, ?)',
- [
- String(msg),
- Math.floor(timestamp / 1000)
- ]
- ).catch(error => {
- console.error('[DB LOG ERROR]', error.message);
- });
- }
+  console.log(
+    `[${new Date(timestamp).toISOString()}] ${msg}`
+  );
+
+  // Keep application logging non-blocking
+
+  if (dbReady && dbClient) {
+
+    executeDB(
+      'INSERT INTO logs (message, timestamp) VALUES (?, ?)',
+      [
+        String(msg),
+        Math.floor(timestamp / 1000)
+      ]
+    ).catch(error => {
+
+      console.error(
+        '[DB LOG ERROR]',
+        error.message
+      );
+
+    });
+  }
 }
 
 // =====================================================
 // USER EVENT LOGGING
 // =====================================================
 
-async function logUserEvent(userId, eventType, details = '') {
- if (!dbReady || !dbClient) {
- console.warn('[DB] Skipping user event log: database unavailable.');
- return;
- }
+async function logUserEvent(
+  userId,
+  eventType,
+  details = ''
+) {
 
- try {
- await executeDB(
- `INSERT INTO user_logs
- (user_id, event_type, details, timestamp)
- VALUES (?, ?, ?, ?)`,
- [
- userId,
- eventType,
- details,
- Math.floor(Date.now() / 1000)
- ]
- );
- } catch (error) {
- console.error('[DB USER LOG ERROR]', error.message);
- }
+  if (!dbReady || !dbClient) {
+
+    console.warn(
+      '[DB] Skipping user event log: database unavailable.'
+    );
+
+    return;
+  }
+
+  try {
+
+    await executeDB(
+      `INSERT INTO user_logs
+       (user_id, event_type, details, timestamp)
+       VALUES (?, ?, ?, ?)`,
+      [
+        userId,
+        eventType,
+        details,
+        Math.floor(Date.now() / 1000)
+      ]
+    );
+
+  } catch (error) {
+
+    console.error(
+      '[DB USER LOG ERROR]',
+      error.message
+    );
+
+  }
 }
 
 // =====================================================
 // INITIALIZATION MESSAGE
 // =====================================================
 
-console.log('[DB] Database module loaded. Connection will initialize on first query.');
+console.log(
+  '[DB] Database module loaded. Connection will initialize on first query.'
+);
 
 // =====================================================
 // WEBSOCKET SERVER
