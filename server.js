@@ -438,6 +438,7 @@ async function executeDB(sql, params = []) {
  // A query may have completed before its response was lost.
 
  throw error;
+
  }
 }
 
@@ -837,28 +838,24 @@ wss.on('connection', (ws, req) => {
  return;
  }
 
- // WEBRTC SIGNALING
+ // WEBRTC SIGNALING - CORRECTED FLOW
  // ---------------------------------------------------------
- // This block handles the WebRTC handshake between Admin and Agent
+ // Flow:
+ // 1. Agent (payload) creates offer -> Server -> Admin
+ // 2. Admin creates answer -> Server -> Agent
+ // 3. ICE candidates flow both ways
  // ---------------------------------------------------------
  if (['offer', 'answer', 'candidate'].includes(data.type)) {
  
- // Case 1: Admin -> Server -> Agent
- if (ws.isAdmin && data.targetId) {
- const targetWs = findAgentByUniqueID(String(data.targetId));
-
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, data);
- logDB(`[WEBRTC] Admin -> Agent: ${data.type} | ${data.targetId}`);
- } else {
- logDB(`[WARN] WebRTC target not connected: ${data.targetId}`);
- }
-
- return;
- }
-
- // Case 2: Agent -> Server -> Admin(s)
+ // Case 1: Agent -> Server -> Admin (Offer or ICE)
  if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
+ 
+ if (data.type === 'offer') {
+ logDB(`[WEBRTC] Agent -> Admin: OFFER | ${ws.uniqueId}`);
+ } else if (data.type === 'candidate') {
+ logDB(`[WEBRTC] Agent -> Admin: CANDIDATE | ${ws.uniqueId}`);
+ }
+ 
  const forwardedData = {
  ...data,
  targetId: ws.uniqueId
@@ -869,8 +866,24 @@ wss.on('connection', (ws, req) => {
  sendMessage(client, forwardedData);
  }
  }
+ return;
+ }
 
- logDB(`[WEBRTC] Agent -> Admin: ${data.type} | ${ws.uniqueId}`);
+ // Case 2: Admin -> Server -> Agent (Answer or ICE)
+ if (ws.isAdmin && data.targetId) {
+ const targetWs = findAgentByUniqueID(String(data.targetId));
+
+ if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+ if (data.type === 'answer') {
+ logDB(`[WEBRTC] Admin -> Agent: ANSWER | ${data.targetId}`);
+ } else if (data.type === 'candidate') {
+ logDB(`[WEBRTC] Admin -> Agent: CANDIDATE | ${data.targetId}`);
+ }
+ 
+ sendMessage(targetWs, data);
+ } else {
+ logDB(`[WARN] WebRTC target not connected: ${data.targetId}`);
+ }
  return;
  }
  }
@@ -1792,54 +1805,118 @@ const adminHTML = `
  else if (data.type === 'heartbeat') {
  if (users[data.id]) {
  users[data.id].lastSeen = data.lastSeen;
- users[data.id].status = 'Online';
- renderUsers();
  }
+ renderUsers();
  }
  else if (data.type === 'refresh_users') {
- // Trigger a re-fetch of users if needed, or just update UI
- renderUsers();
+ // Trigger a full refresh by re-registering
+ ws.send(JSON.stringify({ type: 'register_admin' }));
  }
- // WEBRTC SIGNALING: Admin receives Offer from Agent
+ // WEBRTC SIGNALING - CORRECTED FLOW
  else if (data.type === 'offer') {
- if (!ws.isAdmin) return;
- 
- // Admin receives the offer from the agent
- const offer = data.offer;
- const targetId = data.targetId; // This is the agent's ID
- 
- // Create RTCPeerConnection if not exists
- if (!sessions[targetId]) {
- sessions[targetId] = {
- pc: new RTCPeerConnection(),
- stream: null
- };
- }
- 
- const session = sessions[targetId];
- const pc = session.pc;
- 
- // Set remote description (the agent's offer)
- pc.setRemoteDescription(new RTCSessionDescription(offer))
+ // Admin receives offer from agent
+ console.log("[WEBRTC] Received offer from:", data.targetId);
+ if (sessions[data.targetId]) {
+ sessions[data.targetId].pc.addRemoteDescription(new RTCSessionDescription(data.offer))
  .then(() => {
- // Admin creates an Answer
- return pc.createAnswer();
+ return sessions[data.targetId].pc.createAnswer();
  })
- .then(answer => {
- // Set local description (the answer)
- return pc.setLocalDescription(answer);
+ .then(localAnswer => {
+ return sessions[data.targetId].pc.setLocalDescription(localAnswer);
  })
  .then(() => {
- // Send the answer back to the server to forward to the agent
  ws.send(JSON.stringify({
  type: 'answer',
- targetId: targetId,
- answer: pc.localDescription
+ targetId: data.targetId,
+ answer: sessions[data.targetId].pc.localDescription
  }));
  })
- .catch(err => console.error('WebRTC Answer Error:', err));
- 
- // Add ICE candidates from Admin to Server to forward to Agent
+ .catch(err => console.error("[WEBRTC] Error creating answer:", err));
+ }
+ }
+ else if (data.type === 'candidate') {
+ // Admin receives ICE candidate from agent
+ if (sessions[data.targetId]) {
+ sessions[data.targetId].pc.addIceCandidate(new RTCIceCandidate(data.candidate))
+ .catch(err => console.error("[WEBRTC] Error adding ICE candidate:", err));
+ }
+ }
+ else if (data.type === 'candidate_from_admin') {
+ // Agent receives ICE candidate from admin
+ if (sessions[data.id]) {
+ sessions[data.id].pc.addIceCandidate(new RTCIceCandidate(data.candidate))
+ .catch(err => console.error("[WEBRTC] Error adding ICE candidate:", err));
+ }
+ }
+ } catch (err) {
+ console.error("[WS] Error parsing message:", err);
+ }
+ };
+
+ function renderUsers() {
+ const tableBody = document.getElementById('table-body');
+ tableBody.innerHTML = '';
+
+ let onlineCount = 0;
+ let offlineCount = 0;
+
+ Object.values(users).forEach(user => {
+ if (user.status === 'Online') onlineCount++;
+ else offlineCount++;
+ });
+
+ document.getElementById('totalUsers').textContent = Object.keys(users).length;
+ document.getElementById('onlineUsers').textContent = onlineCount;
+ document.getElementById('offlineUsers').textContent = offlineCount;
+ document.getElementById('activeSessions').textContent = Object.values(users).filter(u => u.sessionActive).length;
+
+ Object.entries(users).forEach(([id, user]) => {
+ const row = document.createElement('div');
+ row.className = 'table-row';
+ row.onclick = () => openNewSession(id);
+
+ const lastSeenTime = new Date(user.lastSeen).toLocaleString();
+
+ row.innerHTML = \`
+ <div class="custom-checkbox"></div>
+ <div class="machine-info">
+ <div class="name">
+ <i class="fa-solid fa-desktop"></i>
+ <span>\${id}</span>
+ </div>
+ <div class="company">\${user.info.os || 'Unknown OS'} | \${user.info.user || 'Unknown User'}</div>
+ </div>
+ <div style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;">\${user.fingerprint || 'N/A'}</div>
+ <div style="font-size: 0.85rem;">\${lastSeenTime}</div>
+ <div class="status">
+ <div class="status-dot \${user.status.toLowerCase()}"></div>
+ <span>\${user.status}</span>
+ </div>
+ \`;
+
+ tableBody.appendChild(row);
+ });
+ }
+
+ function openNewSession(targetId = null) {
+ const modal = document.getElementById('sessionModal');
+ modal.classList.add('active');
+
+ if (targetId) {
+ // Send join request to the selected agent
+ ws.send(JSON.stringify({ type: 'join', targetId: targetId }));
+
+ // Initialize WebRTC for this session
+ const pc = new RTCPeerConnection({
+ iceServers: [
+ { urls: 'stun:stun.l.google.com:19302' },
+ { urls: 'stun:stun1.l.google.com:19302' }
+ ]
+ });
+
+ sessions[targetId] = { pc, adminWs: ws };
+
+ // Listen for ICE candidates from admin
  pc.onicecandidate = (event) => {
  if (event.candidate) {
  ws.send(JSON.stringify({
@@ -1849,151 +1926,53 @@ const adminHTML = `
  }));
  }
  };
- 
- // Handle remote stream from Agent
+
+ // Listen for incoming stream from agent
  pc.ontrack = (event) => {
- if (event.streams && event.streams[0]) {
  remoteVideo.srcObject = event.streams[0];
  document.getElementById('connectingState').style.display = 'none';
  remoteVideo.style.display = 'block';
- }
- };
- }
- // WEBRTC SIGNALING: Admin receives Answer from Agent (if Admin initiated, but here Agent initiates)
- // Actually, in this flow, Admin only sends Answer.
- // But if Agent sends an Answer back (e.g. if Admin sent an Offer first), handle it.
- else if (data.type === 'answer') {
- if (!ws.isAdmin) return;
- const targetId = data.targetId;
- if (sessions[targetId]) {
- sessions[targetId].pc.setRemoteDescription(new RTCSessionDescription(data.answer))
- .catch(err => console.error('Set Remote Answer Error:', err));
- }
- }
- // WEBRTC SIGNALING: ICE Candidates
- else if (data.type === 'candidate') {
- const targetId = data.targetId;
- if (sessions[targetId]) {
- sessions[targetId].pc.addIceCandidate(new RTCIceCandidate(data.candidate))
- .catch(err => console.error('Add ICE Candidate Error:', err));
- }
- }
-
- } catch (e) {
- console.error('WebSocket Message Error:', e);
- }
  };
 
- function renderUsers() {
- const tableBody = document.getElementById('table-body');
- tableBody.innerHTML = '';
- 
- let totalUsers = 0;
- let onlineUsers = 0;
- let offlineUsers = 0;
- let activeSessions = 0;
+ // Start listening for agent's offer
+ pc.onnegotiationneeded = async () => {
+ // We're waiting for the agent to send the offer
+ };
 
- Object.keys(users).forEach(id => {
- const user = users[id];
- totalUsers++;
- if (user.status === 'Online') onlineUsers++;
- else offlineUsers++;
- if (user.sessionActive) activeSessions++;
-
- const row = document.createElement('div');
- row.className = 'table-row';
- row.onclick = () => openNewSession(id);
- row.innerHTML = `
- <div class="custom-checkbox"><i class="fa-solid fa-check" style="color: var(--accent);"></i></div>
- <div class="machine-info">
- <div class="name"><i class="fa-solid fa-desktop"></i> ${id}</div>
- <div class="company">${user.info.os || 'Unknown OS'} / ${user.info.user || 'Unknown User'}</div>
- </div>
- <div>${user.fingerprint || 'N/A'}</div>
- <div>${user.lastSeen ? new Date(user.lastSeen).toLocaleTimeString() : 'Never'}</div>
- <div class="status">
- <div class="status-dot ${user.status.toLowerCase()}"></div>
- ${user.status}
- </div>
- `;
- tableBody.appendChild(row);
- });
-
- document.getElementById('totalUsers').textContent = totalUsers;
- document.getElementById('onlineUsers').textContent = onlineUsers;
- document.getElementById('offlineUsers').textContent = offlineUsers;
- document.getElementById('activeSessions').textContent = activeSessions;
+ document.getElementById('modalMachineName').textContent = \`Session: \${targetId}\`;
  }
-
- function filterTable() {
- const input = document.getElementById('searchInput').value.toLowerCase();
- const rows = document.querySelectorAll('.table-row');
- rows.forEach(row => {
- const name = row.querySelector('.machine-info .name').textContent.toLowerCase();
- const os = row.querySelector('.machine-info .company').textContent.toLowerCase();
- if (name.includes(input) || os.includes(input)) {
- row.style.display = 'grid';
- } else {
- row.style.display = 'none';
- }
- });
- }
-
- function openNewSession(userId) {
- if (!userId) {
- const firstOnline = Object.keys(users).find(id => users[id].status === 'Online');
- if (!firstOnline) {
- alert('No online machines to connect to.');
- return;
- }
- userId = firstOnline;
- }
- 
- // Show modal
- document.getElementById('sessionModal').classList.add('active');
- document.getElementById('modalMachineName').textContent = `Connecting to ${userId}...`;
- document.getElementById('connectingState').style.display = 'block';
- remoteVideo.style.display = 'none';
-
- // Mark session as active
- if (users[userId]) {
- users[userId].sessionActive = true;
- renderUsers();
- }
-
- // Send join request to server
- ws.send(JSON.stringify({
- type: 'join',
- targetId: userId
- }));
  }
 
  function closeSession(event) {
  if (event) event.stopPropagation();
- document.getElementById('sessionModal').classList.remove('active');
- 
- // Reset video
+ const modal = document.getElementById('sessionModal');
+ modal.classList.remove('active');
+
+ // Close WebRTC connection
+ Object.values(sessions).forEach(session => {
+ if (session.pc) {
+ session.pc.close();
+ }
+ });
+
+ sessions = {};
  remoteVideo.srcObject = null;
  remoteVideo.style.display = 'none';
  document.getElementById('connectingState').style.display = 'block';
- 
- // Clear sessions
- Object.keys(sessions).forEach(id => {
- if (sessions[id].pc) {
- sessions[id].pc.close();
- }
- delete sessions[id];
- });
- 
- // Mark all sessions as inactive
- Object.keys(users).forEach(id => {
- users[id].sessionActive = false;
- });
- renderUsers();
  }
 
- // Initial render
- renderUsers();
+ function filterTable() {
+ const searchTerm = document.getElementById('searchInput').value.toLowerCase();
+ const rows = document.querySelectorAll('.table-row');
+
+ rows.forEach(row => {
+ const text = row.textContent.toLowerCase();
+ row.style.display = text.includes(searchTerm) ? '' : 'none';
+ });
+ }
+
+ // Initial load
+ ws.send(JSON.stringify({ type: 'register_admin' }));
 </script>
 </body>
 </html>
