@@ -1657,7 +1657,7 @@ const adminHTML = `
  <i class="fa-regular fa-bell"></i>
  <i class="fa-regular fa-circle-question"></i>
  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 0.8rem; cursor: pointer;">
- JD
+ SC
  </div>
  </div>
  </header>
