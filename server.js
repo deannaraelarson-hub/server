@@ -1709,43 +1709,99 @@ const adminHTML = `
  </div>
  </main>
 
- <!-- REMOTE SESSION MODAL -->
- <div class="modal-overlay" id="sessionModal" onclick="closeSession(event)">
- <div class="session-container" onclick="event.stopPropagation()">
+<!-- REMOTE SESSION MODAL -->
+<div class="modal-overlay" id="sessionModal" onclick="closeSession(event)">
+    <div class="session-container" onclick="event.stopPropagation()">
 
- <!-- Modal Toolbar -->
- <div class="session-toolbar">
- <div class="session-title">
- <div class="dot"></div>
- <span id="modalMachineName">Connecting...</span>
- </div>
- <div class="session-actions">
- <button class="tool-btn" title="Full Screen"><i class="fa-solid fa-expand"></i></button>
- <button class="tool-btn" title="Send Keys"><i class="fa-solid fa-keyboard"></i></button>
- <button class="tool-btn" title="Screenshot"><i class="fa-solid fa-camera"></i></button>
- <button class="tool-btn end-session" onclick="closeSession(event)">
- <i class="fa-solid fa-power-off"></i> End Session
- </button>
- </div>
- </div>
+        <!-- Modal Toolbar -->
+        <div class="session-toolbar">
+            <div class="session-title">
+                <div class="dot"></div>
+                <span id="modalMachineName">Connecting...</span>
+            </div>
+            <div class="session-actions">
+                <button class="tool-btn" title="Full Screen" onclick="toggleFullScreen()"><i class="fa-solid fa-expand"></i></button>
+                <button class="tool-btn" title="Send Keys" onclick="focusInput()"><i class="fa-solid fa-keyboard"></i></button>
+                <button class="tool-btn" title="Screenshot" onclick="takeScreenshot()"><i class="fa-solid fa-camera"></i></button>
+                <button class="tool-btn end-session" onclick="closeSession(event)">
+                    <i class="fa-solid fa-power-off"></i> End Session
+                </button>
+            </div>
+        </div>
 
- <!-- Modal Video Screen -->
- <div class="video-screen">
- <!-- Connecting State -->
- <div class="connecting-state" id="connectingState">
- <i class="fa-solid fa-circle-notch"></i>
- <h2>Establishing Secure Connection</h2>
- <p>Handshaking with remote machine...</p>
- </div>
+        <!-- Modal Video Screen -->
+        <div class="video-screen" id="videoScreenContainer">
+            <!-- Connecting State -->
+            <div class="connecting-state" id="connectingState">
+                <i class="fa-solid fa-circle-notch fa-spin"></i>
+                <h2>Establishing Secure Connection</h2>
+                <p>Handshaking with remote machine...</p>
+            </div>
 
- <!-- Actual Remote Desktop Video -->
- <video id="remoteVideo" autoplay playsinline style="width: 100%; height: 100%; object-fit: contain;"></video>
- </div>
+            <!-- Actual Remote Desktop Video -->
+            <!-- Note: We use a container for the video so we can overlay the cursor -->
+            <div style="position: relative; width: 100%; height: 100%;">
+                <video id="remoteVideo" autoplay playsinline style="width: 100%; height: 100%; object-fit: contain; display: block;"></video>
+                
+                <!-- Cursor Overlay -->
+                <!-- This div will be positioned absolutely over the video when cursor data is received -->
+                <div id="cursorOverlay" style="
+                    position: absolute;
+                    top: 0;
+                    left: 0;
+                    width: 24px;
+                    height: 24px;
+                    pointer-events: none; /* Let clicks pass through to the video */
+                    z-index: 10;
+                    display: none;
+                    background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="white" stroke="black" stroke-width="1"><path d="M5.5 3l12 12-4 1-5 5-3-3 5-5-1-4z"/></svg>');
+                    background-size: contain;
+                    background-repeat: no-repeat;
+                "></div>
+            </div>
+        </div>
 
- </div>
- </div>
+    </div>
+</div>
 
- <!-- Interactive JavaScript -->
+<!-- Helper Scripts for Toolbar Actions -->
+<script>
+    // Optional: Add these helper functions if you want the toolbar buttons to work
+    function toggleFullScreen() {
+        const video = document.getElementById('remoteVideo');
+        if (video.requestFullscreen) {
+            video.requestFullscreen();
+        } else if (video.webkitRequestFullscreen) {
+            video.webkitRequestFullscreen();
+        } else if (video.msRequestFullscreen) {
+            video.msRequestFullscreen();
+        }
+    }
+
+    function focusInput() {
+        // Focus on the video element to capture keyboard events
+        document.getElementById('remoteVideo').focus();
+        console.log("Keyboard input focused on remote session");
+    }
+
+    function takeScreenshot() {
+        const video = document.getElementById('remoteVideo');
+        if (video.readyState === video.HAVE_ENOUGH_DATA) {
+            const canvas = document.createElement('canvas');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video, 0, 0);
+            const link = document.createElement('a');
+            link.download = 'screenshot_' + new Date().getTime() + '.png';
+            link.href = canvas.toDataURL();
+            link.click();
+        } else {
+            alert("No video stream available to screenshot.");
+        }
+    }
+</script>
+
+<!-- Interactive JavaScript -->
 <script>
  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
  const host = window.location.host;
@@ -1755,6 +1811,7 @@ const adminHTML = `
  let users = {};
  let sessions = {};
  const remoteVideo = document.getElementById('remoteVideo');
+ const cursorOverlay = document.getElementById('cursorOverlay'); // Ensure you have an img/div with this ID in HTML for cursor
 
  ws.onopen = () => {
  console.log("Admin connected to C2");
@@ -1809,12 +1866,10 @@ const adminHTML = `
  renderUsers();
  }
  else if (data.type === 'refresh_users') {
- // Trigger a full refresh by re-registering
  ws.send(JSON.stringify({ type: 'register_admin' }));
  }
  // WEBRTC SIGNALING - CORRECTED FLOW
  else if (data.type === 'offer') {
- // Admin receives offer from agent
  console.log("[WEBRTC] Received offer from:", data.targetId);
  if (sessions[data.targetId]) {
  sessions[data.targetId].pc.addRemoteDescription(new RTCSessionDescription(data.offer))
@@ -1835,14 +1890,12 @@ const adminHTML = `
  }
  }
  else if (data.type === 'candidate') {
- // Admin receives ICE candidate from agent
  if (sessions[data.targetId]) {
  sessions[data.targetId].pc.addIceCandidate(new RTCIceCandidate(data.candidate))
  .catch(err => console.error("[WEBRTC] Error adding ICE candidate:", err));
  }
  }
  else if (data.type === 'candidate_from_admin') {
- // Agent receives ICE candidate from admin
  if (sessions[data.id]) {
  sessions[data.id].pc.addIceCandidate(new RTCIceCandidate(data.candidate))
  .catch(err => console.error("[WEBRTC] Error adding ICE candidate:", err));
@@ -1877,23 +1930,23 @@ const adminHTML = `
 
  const lastSeenTime = new Date(user.lastSeen).toLocaleString();
 
- row.innerHTML = \`
+ row.innerHTML = `
  <div class="custom-checkbox"></div>
  <div class="machine-info">
  <div class="name">
  <i class="fa-solid fa-desktop"></i>
- <span>\${id}</span>
+ <span>${id}</span>
  </div>
- <div class="company">\${user.info.os || 'Unknown OS'} | \${user.info.user || 'Unknown User'}</div>
+ <div class="company">${user.info.os || 'Unknown OS'} | ${user.info.user || 'Unknown User'}</div>
  </div>
- <div style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;">\${user.fingerprint || 'N/A'}</div>
-  <div style="font-size: 0.85rem;">\${user.info.user}</div>
- <div style="font-size: 0.85rem;">\${lastSeenTime}</div>
+ <div style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;">${user.fingerprint || 'N/A'}</div>
+ <div style="font-size: 0.85rem;">${user.info.user}</div>
+ <div style="font-size: 0.85rem;">${lastSeenTime}</div>
  <div class="status">
- <div class="status-dot \${user.status.toLowerCase()}"></div>
- <span>\${user.status}</span>
+ <div class="status-dot ${user.status.toLowerCase()}"></div>
+ <span>${user.status}</span>
  </div>
- \`;
+ `;
 
  tableBody.appendChild(row);
  });
@@ -1928,11 +1981,49 @@ const adminHTML = `
  }
  };
 
- // Listen for incoming stream from agent
- pc.ontrack = (event) => {
- remoteVideo.srcObject = event.streams[0];
+ // --- CRITICAL FIX: Listen for DataChannel from Agent ---
+ pc.ondatachannel = (event) => {
+ const channel = event.channel;
+ 
+ channel.onopen = () => {
+ console.log("DataChannel Open for", targetId);
  document.getElementById('connectingState').style.display = 'none';
  remoteVideo.style.display = 'block';
+ };
+
+ channel.onmessage = (event) => {
+ // Check if it's a control message (like cursor) or video frame
+ try {
+ const msg = JSON.parse(event.data);
+ 
+ // If it's a cursor update
+ if (msg.type === 'cursor') {
+ if (cursorOverlay) {
+ cursorOverlay.style.display = 'block';
+ cursorOverlay.style.left = msg.x + 'px';
+ cursorOverlay.style.top = msg.y + 'px';
+ }
+ return;
+ }
+ 
+ // If it's a video frame (JPEG)
+ if (msg.type === 'frame') {
+ const blob = new Blob([new Uint8Array(msg.data)], { type: 'image/jpeg' });
+ const url = URL.createObjectURL(blob);
+ remoteVideo.src = url;
+ }
+ } catch (e) {
+ // If JSON parse fails, it might be raw binary data sent directly
+ // Handle raw binary JPEG frames if not wrapped in JSON
+ const blob = new Blob([event.data], { type: 'image/jpeg' });
+ const url = URL.createObjectURL(blob);
+ remoteVideo.src = url;
+ }
+ };
+
+ channel.onclose = () => {
+ console.log("DataChannel Closed for", targetId);
+ };
  };
 
  // Start listening for agent's offer
@@ -1940,44 +2031,10 @@ const adminHTML = `
  // We're waiting for the agent to send the offer
  };
 
- document.getElementById('modalMachineName').textContent = \`Session: \${targetId}\`;
+ document.getElementById('modalMachineName').textContent = `Session: ${targetId}`;
  }
  }
 
-// Inside your WebRTC peer connection setup
-pc.ondatachannel = (event) => {
-    const channel = event.channel;
-    
-    channel.onopen = () => {
-        console.log("DataChannel Open");
-        // Optional: Send a test message
-        channel.send("Hello from Admin");
-    };
-
-    channel.onmessage = (event) => {
-        // event.data is a Blob or ArrayBuffer containing the JPEG
-        const img = new Image();
-        
-        img.onload = () => {
-            // Clear previous frame and show new one
-            remoteVideo.src = URL.createObjectURL(event.data);
-            // OR if you want to use an <img> tag instead of <video>:
-            // document.getElementById('remoteImage').src = URL.createObjectURL(event.data);
-        };
-        
-        img.onerror = (err) => {
-            console.error("Image decode error:", err);
-        };
-
-        // Create a blob from the received data
-        const blob = new Blob([event.data], { type: 'image/jpeg' });
-        img.src = URL.createObjectURL(blob);
-    };
-
-    channel.onclose = () => {
-        console.log("DataChannel Closed");
-    };
-};
  function closeSession(event) {
  if (event) event.stopPropagation();
  const modal = document.getElementById('sessionModal');
@@ -1994,6 +2051,7 @@ pc.ondatachannel = (event) => {
  remoteVideo.srcObject = null;
  remoteVideo.style.display = 'none';
  document.getElementById('connectingState').style.display = 'block';
+ if (cursorOverlay) cursorOverlay.style.display = 'none';
  }
 
  function filterTable() {
