@@ -1950,38 +1950,39 @@ function renderUsers() {
         const fingerprint = user.fingerprint || 'N/A';
         const status = user.status || 'Offline';
 
-        // Build the row HTML
-        row.innerHTML = `
-            <div class="custom-checkbox"></div>
+       // Build the row HTML
+row.innerHTML =
+    '<div class="custom-checkbox"></div>' +
 
-            <div class="machine-info">
-                <div class="name">
-                    <i class="fa-solid fa-desktop"></i>
-                    <span>${id}</span>
-                </div>
+    '<div class="machine-info">' +
+        '<div class="name">' +
+            '<i class="fa-solid fa-desktop"></i>' +
+            '<span></span>' +
+        '</div>' +
 
-                <div class="company">
-                    ${os} | ${username}
-                </div>
-            </div>
+        '<div class="company"></div>' +
+    '</div>' +
 
-            <div style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;">
-                ${fingerprint}
-            </div>
+    '<div class="fingerprint" style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;"></div>' +
 
-            <div style="font-size: 0.85rem;">
-                ${username}
-            </div>
+    '<div class="username" style="font-size: 0.85rem;"></div>' +
 
-            <div style="font-size: 0.85rem;">
-                ${lastSeenTime}
-            </div>
+    '<div class="last-seen" style="font-size: 0.85rem;"></div>' +
 
-            <div class="status">
-                <div class="status-dot ${status.toLowerCase()}"></div>
-                <span>${status}</span>
-            </div>
-        `;
+    '<div class="status">' +
+        '<div class="status-dot"></div>' +
+        '<span></span>' +
+    '</div>';
+
+// Insert the dynamic values safely
+row.querySelector('.name span').textContent = id;
+row.querySelector('.company').textContent = os + ' | ' + username;
+row.querySelector('.fingerprint').textContent = fingerprint;
+row.querySelector('.username').textContent = username;
+row.querySelector('.last-seen').textContent = lastSeenTime;
+
+row.querySelector('.status-dot').classList.add(status.toLowerCase());
+row.querySelector('.status span').textContent = status;
 
         tableBody.appendChild(row);
     });
