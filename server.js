@@ -1107,7 +1107,6 @@ const adminHTML = `
  <title>C2 Command Center</title>
  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-
  <style>
  :root {
  --bg-base: #080b12;
@@ -1711,95 +1710,91 @@ const adminHTML = `
 
 <!-- REMOTE SESSION MODAL -->
 <div class="modal-overlay" id="sessionModal" onclick="closeSession(event)">
-    <div class="session-container" onclick="event.stopPropagation()">
+ <div class="session-container" onclick="event.stopPropagation()">
 
-        <!-- Modal Toolbar -->
-        <div class="session-toolbar">
-            <div class="session-title">
-                <div class="dot"></div>
-                <span id="modalMachineName">Connecting...</span>
-            </div>
-            <div class="session-actions">
-                <button class="tool-btn" title="Full Screen" onclick="toggleFullScreen()"><i class="fa-solid fa-expand"></i></button>
-                <button class="tool-btn" title="Send Keys" onclick="focusInput()"><i class="fa-solid fa-keyboard"></i></button>
-                <button class="tool-btn" title="Screenshot" onclick="takeScreenshot()"><i class="fa-solid fa-camera"></i></button>
-                <button class="tool-btn end-session" onclick="closeSession(event)">
-                    <i class="fa-solid fa-power-off"></i> End Session
-                </button>
-            </div>
-        </div>
+ <!-- Modal Toolbar -->
+ <div class="session-toolbar">
+ <div class="session-title">
+ <div class="dot"></div>
+ <span id="modalMachineName">Connecting...</span>
+ </div>
+ <div class="session-actions">
+ <button class="tool-btn" title="Full Screen" onclick="toggleFullScreen()"><i class="fa-solid fa-expand"></i></button>
+ <button class="tool-btn" title="Send Keys" onclick="focusInput()"><i class="fa-solid fa-keyboard"></i></button>
+ <button class="tool-btn" title="Screenshot" onclick="takeScreenshot()"><i class="fa-solid fa-camera"></i></button>
+ <button class="tool-btn end-session" onclick="closeSession(event)">
+ <i class="fa-solid fa-power-off"></i> End Session
+ </button>
+ </div>
+ </div>
 
-        <!-- Modal Video Screen -->
-        <div class="video-screen" id="videoScreenContainer">
-            <!-- Connecting State -->
-            <div class="connecting-state" id="connectingState">
-                <i class="fa-solid fa-circle-notch fa-spin"></i>
-                <h2>Establishing Secure Connection</h2>
-                <p>Handshaking with remote machine...</p>
-            </div>
+ <!-- Modal Video Screen -->
+ <div class="video-screen" id="videoScreenContainer">
+ <!-- Connecting State -->
+ <div class="connecting-state" id="connectingState">
+ <i class="fa-solid fa-circle-notch fa-spin"></i>
+ <h2>Establishing Secure Connection</h2>
+ <p>Handshaking with remote machine...</p>
+ </div>
 
-            <!-- Actual Remote Desktop Video -->
-            <!-- Note: We use a container for the video so we can overlay the cursor -->
-            <div style="position: relative; width: 100%; height: 100%;">
-                <video id="remoteVideo" autoplay playsinline style="width: 100%; height: 100%; object-fit: contain; display: block;"></video>
-                
-                <!-- Cursor Overlay -->
-                <!-- This div will be positioned absolutely over the video when cursor data is received -->
-                <div id="cursorOverlay" style="
-                    position: absolute;
-                    top: 0;
-                    left: 0;
-                    width: 24px;
-                    height: 24px;
-                    pointer-events: none; /* Let clicks pass through to the video */
-                    z-index: 10;
-                    display: none;
-                    background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="white" stroke="black" stroke-width="1"><path d="M5.5 3l12 12-4 1-5 5-3-3 5-5-1-4z"/></svg>');
-                    background-size: contain;
-                    background-repeat: no-repeat;
-                "></div>
-            </div>
-        </div>
+ <!-- Actual Remote Desktop Video -->
+ <div style="position: relative; width: 100%; height: 100%;">
+ <video id="remoteVideo" autoplay playsinline style="width: 100%; height: 100%; object-fit: contain; display: block;"></video>
+ 
+ <!-- Cursor Overlay -->
+ <div id="cursorOverlay" style="
+ position: absolute;
+ top: 0;
+ left: 0;
+ width: 24px;
+ height: 24px;
+ pointer-events: none;
+ z-index: 10;
+ display: none;
+ background-image: url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22white%22 stroke=%22black%22 stroke-width=%221%22><path d=%22M5.5 3l12 12-4 1-5 5-3-3 5-5-1-4z%22/></svg>');
+ background-size: contain;
+ background-repeat: no-repeat;
+ "></div>
+ </div>
+ </div>
 
-    </div>
+ </div>
 </div>
 
-<!-- Helper Scripts for Toolbar Actions -->
 <script>
-    // Optional: Add these helper functions if you want the toolbar buttons to work
-    function toggleFullScreen() {
-        const video = document.getElementById('remoteVideo');
-        if (video.requestFullscreen) {
-            video.requestFullscreen();
-        } else if (video.webkitRequestFullscreen) {
-            video.webkitRequestFullscreen();
-        } else if (video.msRequestFullscreen) {
-            video.msRequestFullscreen();
-        }
-    }
+ function toggleFullScreen() {
+ const video = document.getElementById('remoteVideo');
+ if (video.requestFullscreen) {
+ video.requestFullscreen();
+ } else if (video.webkitRequestFullscreen) {
+ video.webkitRequestFullscreen();
+ } else if (video.msRequestFullscreen) {
+ video.msRequestFullscreen();
+ }
+ }
 
-    function focusInput() {
-        // Focus on the video element to capture keyboard events
-        document.getElementById('remoteVideo').focus();
-        console.log("Keyboard input focused on remote session");
-    }
+ function focusInput() {
+ document.getElementById('remoteVideo').focus();
+ console.log("Keyboard input focused on remote session");
+ }
 
-    function takeScreenshot() {
-        const video = document.getElementById('remoteVideo');
-        if (video.readyState === video.HAVE_ENOUGH_DATA) {
-            const canvas = document.createElement('canvas');
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            canvas.getContext('2d').drawImage(video, 0, 0);
-            const link = document.createElement('a');
-            link.download = 'screenshot_' + new Date().getTime() + '.png';
-            link.href = canvas.toDataURL();
-            link.click();
-        } else {
-            alert("No video stream available to screenshot.");
-        }
-    }
+ function takeScreenshot() {
+ const video = document.getElementById('remoteVideo');
+ if (video.readyState === video.HAVE_ENOUGH_DATA) {
+ const canvas = document.createElement('canvas');
+ canvas.width = video.videoWidth;
+ canvas.height = video.videoHeight;
+ canvas.getContext('2d').drawImage(video, 0, 0);
+ const link = document.createElement('a');
+ link.download = 'screenshot_' + new Date().getTime() + '.png';
+ link.href = canvas.toDataURL();
+ link.click();
+ } else {
+ alert("No video stream available to screenshot.");
+ }
+ }
 </script>
+`;
 
 <!-- Interactive JavaScript -->
 <script>
