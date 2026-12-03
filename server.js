@@ -1871,50 +1871,53 @@ const adminHTML = `
      renderUsers();
  }
  else if (data.type === 'heartbeat') {
-     if (users[data.id]) {
-         users[data.id].lastSeen = data.lastSeen;
-     }
-     renderUsers();
- }
- else if (data.type === 'refresh_users') {
-     ws.send(JSON.stringify({ type: 'register_admin' }));
- }
+    if (users[data.id]) {
+        users[data.id].lastSeen = data.lastSeen;
+    }
+    renderUsers();
+}
+else if (data.type === 'refresh_users') {
+    ws.send(JSON.stringify({ type: 'register_admin' }));
+}
 
- // --- WEBRTC SIGNALING WITH DETAILED LOGS ---
+// --- WEBRTC SIGNALING WITH DETAILED LOGS ---
 
- // 1. Receive Offer from Agent (via Server)
- else if (data.type === 'offer') {
-     logAdmin(`Received OFFER from Agent: ${data.targetId}`);
+// 1. Receive Offer from Agent (via Server)
+else if (data.type === 'offer') {
+    logAdmin("Received OFFER from Agent: " + data.targetId);
 
-     if (sessions[data.targetId]) {
-         const pc = sessions[data.targetId].pc;
+    if (sessions[data.targetId]) {
+        const pc = sessions[data.targetId].pc;
 
-         logAdmin("Setting Remote Description...");
-         pc.setRemoteDescription(new RTCSessionDescription(data.offer))
-         .then(() => {
-             logAdmin("Remote Description Set");
-             return pc.createAnswer();
-         })
-         .then(localAnswer => {
-             logAdmin("Created Answer");
-             return pc.setLocalDescription(localAnswer);
-         })
-         .then(() => {
-             logAdmin("Sending ANSWER to Agent...");
-             ws.send(JSON.stringify({
-                 type: 'answer',
-                 targetId: data.targetId,
-                 answer: pc.localDescription
-             }));
-         })
-         .catch(err => {
-             logAdmin(`Error creating/sending answer: ${err.message}`);
-             console.error("[WEBRTC] Error creating answer:", err);
-         });
-     } else {
-         logAdmin(`No active session found for target: ${data.targetId}`);
-     }
- }
+        logAdmin("Setting Remote Description...");
+
+        pc.setRemoteDescription(new RTCSessionDescription(data.offer))
+        .then(() => {
+            logAdmin("Remote Description Set");
+            return pc.createAnswer();
+        })
+        .then(localAnswer => {
+            logAdmin("Created Answer");
+            return pc.setLocalDescription(localAnswer);
+        })
+        .then(() => {
+            logAdmin("Sending ANSWER to Agent...");
+
+            ws.send(JSON.stringify({
+                type: 'answer',
+                targetId: data.targetId,
+                answer: pc.localDescription
+            }));
+        })
+        .catch(err => {
+            logAdmin("Error creating/sending answer: " + err.message);
+            console.error("[WEBRTC] Error creating answer:", err);
+        });
+
+    } else {
+        logAdmin("No active session found for target: " + data.targetId);
+    }
+}
 
  // 2. Receive ICE Candidates from Agent
  else if (data.type === 'candidate') {
