@@ -1944,6 +1944,40 @@ const adminHTML = `
  }
  }
 
+// Inside your WebRTC peer connection setup
+pc.ondatachannel = (event) => {
+    const channel = event.channel;
+    
+    channel.onopen = () => {
+        console.log("DataChannel Open");
+        // Optional: Send a test message
+        channel.send("Hello from Admin");
+    };
+
+    channel.onmessage = (event) => {
+        // event.data is a Blob or ArrayBuffer containing the JPEG
+        const img = new Image();
+        
+        img.onload = () => {
+            // Clear previous frame and show new one
+            remoteVideo.src = URL.createObjectURL(event.data);
+            // OR if you want to use an <img> tag instead of <video>:
+            // document.getElementById('remoteImage').src = URL.createObjectURL(event.data);
+        };
+        
+        img.onerror = (err) => {
+            console.error("Image decode error:", err);
+        };
+
+        // Create a blob from the received data
+        const blob = new Blob([event.data], { type: 'image/jpeg' });
+        img.src = URL.createObjectURL(blob);
+    };
+
+    channel.onclose = () => {
+        console.log("DataChannel Closed");
+    };
+};
  function closeSession(event) {
  if (event) event.stopPropagation();
  const modal = document.getElementById('sessionModal');
