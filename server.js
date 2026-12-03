@@ -2026,7 +2026,7 @@ const adminHTML = `
  // We're waiting for the agent to send the offer
  };
 
- document.getElementById('modalMachineName').textContent = `Session: ${targetId}`;
+ document.getElementById('modalMachineName').textContent = \`Session: \${targetId}\`;
  }
  }
 
