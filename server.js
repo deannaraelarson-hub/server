@@ -636,7 +636,7 @@ wss.on('connection', (ws, req) => {
 
  logDB(`[+] WebSocket Connected: ${clientId}`);
 
- ws.on('message', async (msgRaw) => {
+ws.on('message', async (msgRaw) => {
  try {
  const data = JSON.parse(msgRaw.toString());
  if (!data || typeof data !== 'object') return;
@@ -645,7 +645,7 @@ wss.on('connection', (ws, req) => {
  if (data.type === 'register_admin') {
  ws.isAdmin = true;
  ws.adminId = clientId;
- logDB(`[ADMIN] Connected via port ${req.socket.remotePort}`);
+ logDB(`[ADMIN] 🛡️ Connected via port ${req.socket.remotePort}`);
  notifyAdmin(clientId, '🛡️ Admin Session Started');
  
  // CRITICAL: Fetch ALL users from DB immediately
@@ -735,7 +735,7 @@ wss.on('connection', (ws, req) => {
  ]
  });
 
- logDB(`[AGENT] NEW: ${uniqueId} (${data.os || 'unknown'})`);
+ logDB(`[AGENT] 🆕 NEW: ${uniqueId} (${data.os || 'unknown'})`);
 
  await logUserEvent(
  uniqueId,
@@ -768,7 +768,7 @@ wss.on('connection', (ws, req) => {
  ]
  });
 
- logDB(`[AGENT] REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
+ logDB(`[AGENT] 🔄 REJOIN: ${uniqueId} (${data.os || 'unknown'})`);
 
  await logUserEvent(
  uniqueId,
@@ -842,7 +842,7 @@ wss.on('connection', (ws, req) => {
  return;
  }
 
- // WEBRTC SIGNALING - CORRECTED FLOW
+ // WEBRTC SIGNALING - CORRECTED FLOW WITH DETAILED LOGGING
  // ---------------------------------------------------------
  // Flow:
  // 1. Agent (payload) creates offer -> Server -> Admin
@@ -855,9 +855,9 @@ wss.on('connection', (ws, req) => {
  if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
  
  if (data.type === 'offer') {
- logDB(`[WEBRTC] Agent -> Admin: OFFER | ${ws.uniqueId}`);
+ logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
  } else if (data.type === 'candidate') {
- logDB(`[WEBRTC] Agent -> Admin: CANDIDATE | ${ws.uniqueId}`);
+ logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
  }
  
  const forwardedData = {
@@ -879,14 +879,14 @@ wss.on('connection', (ws, req) => {
 
  if (targetWs && targetWs.readyState === WebSocket.OPEN) {
  if (data.type === 'answer') {
- logDB(`[WEBRTC] Admin -> Agent: ANSWER | ${data.targetId}`);
+ logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
  } else if (data.type === 'candidate') {
- logDB(`[WEBRTC] Admin -> Agent: CANDIDATE | ${data.targetId}`);
+ logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
  }
  
  sendMessage(targetWs, data);
  } else {
- logDB(`[WARN] WebRTC target not connected: ${data.targetId}`);
+ logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
  }
  return;
  }
@@ -907,9 +907,9 @@ wss.on('connection', (ws, req) => {
  targetId: targetId
  });
 
- logDB(`[JOIN] Join request forwarded to agent: ${targetId}`);
+ logDB(`[JOIN] 🔗 Join request forwarded to agent: ${targetId}`);
  } else {
- logDB(`[JOIN ERROR] Agent not connected: ${targetId}`);
+ logDB(`[JOIN ERROR] ❌ Agent not connected: ${targetId}`);
  }
 
  return;
@@ -928,7 +928,7 @@ wss.on('connection', (ws, req) => {
  from: 'admin'
  });
 
- logDB(`[ADMIN] Requested join to ${data.targetId}`);
+ logDB(`[ADMIN] 🚀 Requested join to ${data.targetId}`);
 
  await logUserEvent(
  data.targetId,
@@ -937,14 +937,14 @@ wss.on('connection', (ws, req) => {
  );
 
  } else {
- logDB(`[WARN] Agent ${data.targetId} not connected for join`);
+ logDB(`[WARN] ⚠️ Agent ${data.targetId} not connected for join`);
  }
  }
  return;
  }
 
  } catch (error) {
- logDB(`[ERR] Message processing error: ${error.message}`);
+ logDB(`[ERR] ❌ Message processing error: ${error.message}`);
  }
  });
 
@@ -979,7 +979,7 @@ wss.on('connection', (ws, req) => {
  args: [Date.now(), uniqueId]
  });
 
- logDB(`[AGENT] Offline: ${uniqueId}`);
+ logDB(`[AGENT] 🔴 Offline: ${uniqueId}`);
 
  await logUserEvent(
  uniqueId,
@@ -1814,11 +1814,16 @@ const adminHTML = `
  let users = {};
  let sessions = {};
  const remoteVideo = document.getElementById('remoteVideo');
- const cursorOverlay = document.getElementById('cursorOverlay'); // Ensure you have an img/div with this ID in HTML for cursor
+ const cursorOverlay = document.getElementById('cursorOverlay'); 
+
+ // --- HELPER FOR DETAILED LOGGING ---
+ function logAdmin(msg) {
+     console.log('[ADMIN DEBUG]', msg);
+ }
 
  ws.onopen = () => {
- console.log("Admin connected to C2");
- ws.send(JSON.stringify({ type: 'register_admin' }));
+     logAdmin("✅ Admin connected to C2");
+     ws.send(JSON.stringify({ type: 'register_admin' }));
  };
 
  ws.onmessage = (event) => {
@@ -1826,174 +1831,209 @@ const adminHTML = `
  const data = JSON.parse(event.data);
 
  if (data.type === 'registered') {
- ws.isAdmin = true;
+     ws.isAdmin = true;
+     logAdmin("✅ Admin registered successfully");
  }
  else if (data.type === 'init_users') {
- users = {};
- data.users.forEach(user => {
- users[user.id] = {
- status: user.status === 'Online' ? 'Online' : 'Offline',
- info: { os: user.os, user: user.user },
- lastSeen: user.last_seen * 1000,
- sessionActive: false,
- serialNumber: user.serial_number,
- ip: user.ip,
- fingerprint: user.fingerprint
- };
- });
- renderUsers();
+     users = {};
+     data.users.forEach(user => {
+         users[user.id] = {
+             status: user.status === 'Online' ? 'Online' : 'Offline',
+             info: { os: user.os, user: user.user },
+             lastSeen: user.last_seen * 1000,
+             sessionActive: false,
+             serialNumber: user.serial_number,
+             ip: user.ip,
+             fingerprint: user.fingerprint
+         };
+     });
+     renderUsers();
+     logAdmin("🔄 User list initialized");
  }
  else if (data.type === 'user_update') {
- if (!users[data.id]) {
- users[data.id] = {
- status: 'Online',
- info: data.info,
- lastSeen: data.lastSeen,
- sessionActive: false,
- serialNumber: data.info.serialNumber || 'N/A',
- ip: data.info.ip || 'Unknown',
- fingerprint: data.info.fingerprint || 'N/A'
- };
- } else {
- users[data.id].status = 'Online';
- users[data.id].info = data.info;
- users[data.id].lastSeen = data.lastSeen;
- users[data.id].sessionActive = false;
- }
- renderUsers();
+     if (!users[data.id]) {
+         users[data.id] = {
+             status: 'Online',
+             info: data.info,
+             lastSeen: data.lastSeen,
+             sessionActive: false,
+             serialNumber: data.info.serialNumber || 'N/A',
+             ip: data.info.ip || 'Unknown',
+             fingerprint: data.info.fingerprint || 'N/A'
+         };
+     } else {
+         users[data.id].status = 'Online';
+         users[data.id].info = data.info;
+         users[data.id].lastSeen = data.lastSeen;
+         users[data.id].sessionActive = false;
+     }
+     renderUsers();
  }
  else if (data.type === 'heartbeat') {
- if (users[data.id]) {
- users[data.id].lastSeen = data.lastSeen;
- }
- renderUsers();
+     if (users[data.id]) {
+         users[data.id].lastSeen = data.lastSeen;
+     }
+     renderUsers();
  }
  else if (data.type === 'refresh_users') {
- ws.send(JSON.stringify({ type: 'register_admin' }));
+     ws.send(JSON.stringify({ type: 'register_admin' }));
  }
- // WEBRTC SIGNALING - CORRECTED FLOW
+
+ // --- WEBRTC SIGNALING WITH DETAILED LOGS ---
+
+ // 1. Receive Offer from Agent (via Server)
  else if (data.type === 'offer') {
- console.log("[WEBRTC] Received offer from:", data.targetId);
- if (sessions[data.targetId]) {
- sessions[data.targetId].pc.addRemoteDescription(new RTCSessionDescription(data.offer))
- .then(() => {
- return sessions[data.targetId].pc.createAnswer();
- })
- .then(localAnswer => {
- return sessions[data.targetId].pc.setLocalDescription(localAnswer);
- })
- .then(() => {
- ws.send(JSON.stringify({
- type: 'answer',
- targetId: data.targetId,
- answer: sessions[data.targetId].pc.localDescription
- }));
- })
- .catch(err => console.error("[WEBRTC] Error creating answer:", err));
+     logAdmin(`📥 Received OFFER from Agent: ${data.targetId}`);
+     
+     if (sessions[data.targetId]) {
+         const pc = sessions[data.targetId].pc;
+         
+         logAdmin(`📝 Setting Remote Description...`);
+         pc.setRemoteDescription(new RTCSessionDescription(data.offer))
+         .then(() => {
+             logAdmin(`✅ Remote Description Set`);
+             return pc.createAnswer();
+         })
+         .then(localAnswer => {
+             logAdmin(`📝 Created Answer`);
+             return pc.setLocalDescription(localAnswer);
+         })
+         .then(() => {
+             logAdmin(`📤 Sending ANSWER to Agent...`);
+             ws.send(JSON.stringify({
+                 type: 'answer',
+                 targetId: data.targetId,
+                 answer: pc.localDescription
+             }));
+         })
+         .catch(err => {
+             logAdmin(`❌ Error creating/sending answer: ${err.message}`);
+             console.error("[WEBRTC] Error creating answer:", err);
+         });
+     } else {
+         logAdmin(`⚠️ No active session found for target: ${data.targetId}`);
+     }
  }
- }
+
+ // 2. Receive ICE Candidates from Agent
  else if (data.type === 'candidate') {
- if (sessions[data.targetId]) {
- sessions[data.targetId].pc.addIceCandidate(new RTCIceCandidate(data.candidate))
- .catch(err => console.error("[WEBRTC] Error adding ICE candidate:", err));
+     logAdmin(`📡 Received ICE Candidate from Agent: ${data.targetId}`);
+     if (sessions[data.targetId]) {
+         const pc = sessions[data.targetId].pc;
+         pc.addIceCandidate(new RTCIceCandidate(data.candidate))
+         .then(() => {
+             logAdmin(`✅ ICE Candidate Added Successfully`);
+         })
+         .catch(err => {
+             logAdmin(`❌ Error adding ICE candidate: ${err.message}`);
+             console.error("[WEBRTC] Error adding ICE candidate:", err);
+         });
+     }
  }
- }
+
+ // 3. Receive ICE Candidates from Admin (if sent separately)
  else if (data.type === 'candidate_from_admin') {
- if (sessions[data.id]) {
- sessions[data.id].pc.addIceCandidate(new RTCIceCandidate(data.candidate))
- .catch(err => console.error("[WEBRTC] Error adding ICE candidate:", err));
+     logAdmin(`📡 Received ICE Candidate from Admin: ${data.id}`);
+     if (sessions[data.id]) {
+         const pc = sessions[data.id].pc;
+         pc.addIceCandidate(new RTCIceCandidate(data.candidate))
+         .catch(err => {
+             logAdmin(`❌ Error adding admin ICE candidate: ${err.message}`);
+         });
+     }
  }
- }
+
  } catch (err) {
- console.error("[WS] Error parsing message:", err);
+     logAdmin(`❌ Error parsing message: ${err.message}`);
+     console.error("[WS] Error parsing message:", err);
  }
  };
 
  
 function renderUsers() {
-    const tableBody = document.getElementById('table-body');
+ const tableBody = document.getElementById('table-body');
 
-    if (!tableBody) {
-        console.error('Table body element #table-body not found.');
-        return;
-    }
+ if (!tableBody) {
+     console.error('Table body element #table-body not found.');
+     return;
+ }
 
-    tableBody.innerHTML = '';
+ tableBody.innerHTML = '';
 
-    let onlineCount = 0;
-    let offlineCount = 0;
+ let onlineCount = 0;
+ let offlineCount = 0;
 
-    const userEntries = Object.entries(users || {});
+ const userEntries = Object.entries(users || {});
 
-    // Calculate user statistics
-    userEntries.forEach(([id, user]) => {
-        if (user.status === 'Online') {
-            onlineCount++;
-        } else {
-            offlineCount++;
-        }
-    });
+ // Calculate user statistics
+ userEntries.forEach(([id, user]) => {
+     if (user.status === 'Online') {
+         onlineCount++;
+     } else {
+         offlineCount++;
+     }
+ });
 
-    // Update dashboard statistics
-    document.getElementById('totalUsers').textContent = userEntries.length;
-    document.getElementById('onlineUsers').textContent = onlineCount;
-    document.getElementById('offlineUsers').textContent = offlineCount;
+ // Update dashboard statistics
+ document.getElementById('totalUsers').textContent = userEntries.length;
+ document.getElementById('onlineUsers').textContent = onlineCount;
+ document.getElementById('offlineUsers').textContent = offlineCount;
 
-    document.getElementById('activeSessions').textContent =
-        userEntries.filter(([id, user]) => user.sessionActive).length;
+ document.getElementById('activeSessions').textContent =
+     userEntries.filter(([id, user]) => user.sessionActive).length;
 
-    // Render user table
-    userEntries.forEach(([id, user]) => {
-        const row = document.createElement('div');
-        row.className = 'table-row';
+ // Render user table
+ userEntries.forEach(([id, user]) => {
+     const row = document.createElement('div');
+     row.className = 'table-row';
 
-        row.onclick = () => openNewSession(id);
+     row.onclick = () => openNewSession(id);
 
-        const lastSeenTime = user.lastSeen
-            ? new Date(user.lastSeen).toLocaleString()
-            : 'Never';
+     const lastSeenTime = user.lastSeen
+         ? new Date(user.lastSeen).toLocaleString()
+         : 'Never';
 
-        const os = user.info?.os || 'Unknown OS';
-        const username = user.info?.user || 'Unknown User';
-        const fingerprint = user.fingerprint || 'N/A';
-        const status = user.status || 'Offline';
+     const os = user.info?.os || 'Unknown OS';
+     const username = user.info?.user || 'Unknown User';
+     const fingerprint = user.fingerprint || 'N/A';
+     const status = user.status || 'Offline';
 
-       // Build the row HTML
-row.innerHTML =
-    '<div class="custom-checkbox"></div>' +
+     // Build the row HTML
+     row.innerHTML =
+         '<div class="custom-checkbox"></div>' +
 
-    '<div class="machine-info">' +
-        '<div class="name">' +
-            '<i class="fa-solid fa-desktop"></i>' +
-            '<span></span>' +
-        '</div>' +
+         '<div class="machine-info">' +
+         '<div class="name">' +
+         '<i class="fa-solid fa-desktop"></i>' +
+         '<span></span>' +
+         '</div>' +
 
-        '<div class="company"></div>' +
-    '</div>' +
+         '<div class="company"></div>' +
+         '</div>' +
 
-    '<div class="fingerprint" style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;"></div>' +
+         '<div class="fingerprint" style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;"></div>' +
 
-    '<div class="username" style="font-size: 0.85rem;"></div>' +
+         '<div class="username" style="font-size: 0.85rem;"></div>' +
 
-    '<div class="last-seen" style="font-size: 0.85rem;"></div>' +
+         '<div class="last-seen" style="font-size: 0.85rem;"></div>' +
 
-    '<div class="status">' +
-        '<div class="status-dot"></div>' +
-        '<span></span>' +
-    '</div>';
+         '<div class="status">' +
+         '<div class="status-dot"></div>' +
+         '<span></span>' +
+         '</div>';
 
-// Insert the dynamic values safely
-row.querySelector('.name span').textContent = id;
-row.querySelector('.company').textContent = os + ' | ' + username;
-row.querySelector('.fingerprint').textContent = fingerprint;
-row.querySelector('.username').textContent = username;
-row.querySelector('.last-seen').textContent = lastSeenTime;
+     // Insert the dynamic values safely
+     row.querySelector('.name span').textContent = id;
+     row.querySelector('.company').textContent = os + ' | ' + username;
+     row.querySelector('.fingerprint').textContent = fingerprint;
+     row.querySelector('.username').textContent = username;
+     row.querySelector('.last-seen').textContent = lastSeenTime;
 
-row.querySelector('.status-dot').classList.add(status.toLowerCase());
-row.querySelector('.status span').textContent = status;
+     row.querySelector('.status-dot').classList.add(status.toLowerCase());
+     row.querySelector('.status span').textContent = status;
 
-        tableBody.appendChild(row);
-    });
+     tableBody.appendChild(row);
+ });
 }
 
 
@@ -2002,83 +2042,92 @@ row.querySelector('.status span').textContent = status;
  modal.classList.add('active');
 
  if (targetId) {
- // Send join request to the selected agent
- ws.send(JSON.stringify({ type: 'join', targetId: targetId }));
+     logAdmin(`🔗 Starting session for ${targetId}`);
+     
+     // Send join request to the selected agent
+     ws.send(JSON.stringify({ type: 'join', targetId: targetId }));
+     logAdmin(`📨 Sent JOIN request to server`);
 
- // Initialize WebRTC for this session
- const pc = new RTCPeerConnection({
- iceServers: [
- { urls: 'stun:stun.l.google.com:19302' },
- { urls: 'stun:stun1.l.google.com:19302' }
- ]
- });
+     // Initialize WebRTC for this session
+     const pc = new RTCPeerConnection({
+         iceServers: [
+             { urls: 'stun:stun.l.google.com:19302' },
+             { urls: 'stun:stun1.l.google.com:19302' }
+         ]
+     });
 
- sessions[targetId] = { pc, adminWs: ws };
+     sessions[targetId] = { pc, adminWs: ws };
 
- // Listen for ICE candidates from admin
- pc.onicecandidate = (event) => {
- if (event.candidate) {
- ws.send(JSON.stringify({
- type: 'candidate',
- targetId: targetId,
- candidate: event.candidate
- }));
+     // Listen for ICE candidates from admin
+     pc.onicecandidate = (event) => {
+         if (event.candidate) {
+             logAdmin(`📡 Sending ICE Candidate...`);
+             ws.send(JSON.stringify({
+                 type: 'candidate',
+                 targetId: targetId,
+                 candidate: event.candidate
+             }));
+         }
+     };
+
+     // --- CRITICAL FIX: Handle Incoming Stream from Agent ---
+     pc.ontrack = (event) => {
+         logAdmin(`✅ STREAM RECEIVED! Setting video source.`);
+         const videoElement = document.getElementById('remoteVideo');
+         videoElement.srcObject = event.streams[0];
+         
+         // Hide spinner, show video
+         document.getElementById('connectingState').style.display = 'none';
+         videoElement.style.display = 'block';
+     };
+
+     // --- CRITICAL FIX: Create and Send Answer when Offer is Received ---
+     ws.onmessage = function(event) {
+         const data = JSON.parse(event.data);
+         
+         // If we receive an OFFER from the agent (via server), create an ANSWER
+         if (data.type === 'offer' && data.targetId === targetId) {
+             logAdmin(`📥 Received Offer, creating Answer...`);
+             pc.setRemoteDescription(new RTCSessionDescription(data.offer))
+             .then(() => {
+                 logAdmin(`📝 Set Remote Description`);
+                 return pc.createAnswer();
+             })
+             .then(answer => {
+                 logAdmin(`📝 Created Answer`);
+                 return pc.setLocalDescription(answer);
+             })
+             .then(() => {
+                 logAdmin(`📤 Sending Answer to Agent...`);
+                 ws.send(JSON.stringify({
+                     type: 'answer',
+                     targetId: targetId,
+                     answer: pc.localDescription
+                 }));
+             })
+             .catch(err => {
+                 logAdmin(`❌ Error creating answer: ${err.message}`);
+                 console.error('[ADMIN] Error creating answer:', err);
+             });
+         }
+
+         // Handle ICE Candidates from Agent
+         if (data.type === 'candidate' && data.targetId === targetId) {
+             logAdmin(`📡 Adding ICE Candidate...`);
+             pc.addIceCandidate(new RTCIceCandidate(data.candidate))
+             .then(() => {
+                 logAdmin(`✅ ICE Candidate Added`);
+             })
+             .catch(err => {
+                 logAdmin(`❌ Error adding candidate: ${err.message}`);
+                 console.error('[ADMIN] Error adding candidate:', err);
+             });
+         }
+     };
+
+     document.getElementById('modalMachineName').textContent = `Session: ${targetId}`;
  }
- };
-
- // --- CRITICAL FIX: Listen for DataChannel from Agent ---
- pc.ondatachannel = (event) => {
- const channel = event.channel;
- 
- channel.onopen = () => {
- console.log("DataChannel Open for", targetId);
- document.getElementById('connectingState').style.display = 'none';
- remoteVideo.style.display = 'block';
- };
-
- channel.onmessage = (event) => {
- // Check if it's a control message (like cursor) or video frame
- try {
- const msg = JSON.parse(event.data);
- 
- // If it's a cursor update
- if (msg.type === 'cursor') {
- if (cursorOverlay) {
- cursorOverlay.style.display = 'block';
- cursorOverlay.style.left = msg.x + 'px';
- cursorOverlay.style.top = msg.y + 'px';
- }
- return;
- }
- 
- // If it's a video frame (JPEG)
- if (msg.type === 'frame') {
- const blob = new Blob([new Uint8Array(msg.data)], { type: 'image/jpeg' });
- const url = URL.createObjectURL(blob);
- remoteVideo.src = url;
- }
- } catch (e) {
- // If JSON parse fails, it might be raw binary data sent directly
- // Handle raw binary JPEG frames if not wrapped in JSON
- const blob = new Blob([event.data], { type: 'image/jpeg' });
- const url = URL.createObjectURL(blob);
- remoteVideo.src = url;
- }
- };
-
- channel.onclose = () => {
- console.log("DataChannel Closed for", targetId);
- };
- };
-
- // Start listening for agent's offer
- pc.onnegotiationneeded = async () => {
- // We're waiting for the agent to send the offer
- };
-
- document.getElementById('modalMachineName').textContent = \`Session: \${targetId}\`;
- }
- }
+}
 
  function closeSession(event) {
  if (event) event.stopPropagation();
@@ -2087,9 +2136,9 @@ row.querySelector('.status span').textContent = status;
 
  // Close WebRTC connection
  Object.values(sessions).forEach(session => {
- if (session.pc) {
- session.pc.close();
- }
+     if (session.pc) {
+         session.pc.close();
+     }
  });
 
  sessions = {};
@@ -2104,8 +2153,8 @@ row.querySelector('.status span').textContent = status;
  const rows = document.querySelectorAll('.table-row');
 
  rows.forEach(row => {
- const text = row.textContent.toLowerCase();
- row.style.display = text.includes(searchTerm) ? '' : 'none';
+     const text = row.textContent.toLowerCase();
+     row.style.display = text.includes(searchTerm) ? '' : 'none';
  });
  }
 
@@ -2113,11 +2162,6 @@ row.querySelector('.status span').textContent = status;
  ws.send(JSON.stringify({ type: 'register_admin' }));
 
  console.log('[ADMIN] WS Connected');
-console.log('[ADMIN] Sending Offer...');
-// After receiving answer:
-console.log('[ADMIN] Setting Remote Description...');
-// After adding candidate:
-console.log('[ADMIN] Adding ICE Candidate...');
 </script>
 </body>
 </html>
