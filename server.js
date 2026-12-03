@@ -842,6 +842,8 @@ ws.on('message', async (msgRaw) => {
  return;
  }
 
+// REPLACE THIS SECTION IN server.txt
+
  // WEBRTC SIGNALING - CORRECTED FLOW WITH DETAILED LOGGING
  // ---------------------------------------------------------
  // Flow:
@@ -851,45 +853,88 @@ ws.on('message', async (msgRaw) => {
  // ---------------------------------------------------------
  if (['offer', 'answer', 'candidate'].includes(data.type)) {
  
- // Case 1: Agent -> Server -> Admin (Offer or ICE)
- if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
- 
- if (data.type === 'offer') {
- logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
- } else if (data.type === 'candidate') {
- logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
- }
- 
- const forwardedData = {
- ...data,
- targetId: ws.uniqueId
- };
+  // Case 1: Agent -> Server -> Admin (Offer or ICE)
+  if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
+  
+   if (data.type === 'offer') {
+    logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
+    
+    // --- START NEW LOGIC: Create Answer ---
+    try {
+     // 1. Create a new PeerConnection for this session
+     const peer = new WebSocketPeerConnection(ws); // Assuming you have a helper class, or use RTCPeerConnection directly
+     
+     // 2. Set the remote description (the Offer from the agent)
+     await peer.setRemoteDescription(new RTCSessionDescription(data.sdp));
+     
+     // 3. Create an Answer
+     const answer = await peer.createAnswer();
+     
+     // 4. Set the local description (the Answer)
+     await peer.setLocalDescription(answer);
+     
+     // 5. Send the Answer back to the Agent
+     sendMessage(ws, {
+      type: 'answer',
+      sdp: answer.sdp,
+      targetId: ws.uniqueId
+     });
+     
+     logDB(`[WEBRTC] 📥 ADMIN ANSWER | Sent to: ${ws.uniqueId}`);
+     
+     // Store the peer connection for later use (ICE candidates, etc.)
+     ws.peerConnection = peer;
+     
+    } catch (err) {
+     logDB(`[WEBRTC ERROR] Failed to process offer from ${ws.uniqueId}: ${err.message}`);
+    }
+    // --- END NEW LOGIC ---
+    
+   } else if (data.type === 'candidate') {
+    logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
+    
+    // Forward ICE candidates to the admin side (if needed) or handle locally
+    // If using a proxy approach, you might need to forward these to the admin's peer connection too.
+    // For now, let's assume we just log it or forward to admin if they are connected.
+    
+    // Find the admin client if needed, or just store candidate on the agent's peer
+    if (ws.peerConnection) {
+     ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+    }
+   }
+   
+   return;
+  }
 
- for (const client of wss.clients) {
- if (client.readyState === WebSocket.OPEN && client.isAdmin) {
- sendMessage(client, forwardedData);
- }
- }
- return;
- }
+  // Case 2: Admin -> Server -> Agent (Answer or ICE)
+  if (ws.isAdmin && data.targetId) {
+   const targetWs = findAgentByUniqueID(String(data.targetId));
 
- // Case 2: Admin -> Server -> Agent (Answer or ICE)
- if (ws.isAdmin && data.targetId) {
- const targetWs = findAgentByUniqueID(String(data.targetId));
-
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- if (data.type === 'answer') {
- logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
- } else if (data.type === 'candidate') {
- logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
- }
- 
- sendMessage(targetWs, data);
- } else {
- logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
- }
- return;
- }
+   if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+    if (data.type === 'answer') {
+     logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
+     
+     // Process the answer on the agent side if needed, or just forward
+     // Usually, the server acts as a signaling relay. 
+     // If the server is doing the SDP generation, it already sent the answer above.
+     // This block handles if the Admin manually sends an answer or ICE candidates.
+     
+     if (targetWs.peerConnection) {
+      targetWs.peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+     }
+    } else if (data.type === 'candidate') {
+     logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
+     if (targetWs.peerConnection) {
+      targetWs.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+     }
+    }
+    
+    sendMessage(targetWs, data);
+   } else {
+    logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
+   }
+   return;
+  }
  }
 
  // ADMIN JOIN -> SELECTED AGENT
