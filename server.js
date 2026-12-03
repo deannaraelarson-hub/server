@@ -643,6 +643,20 @@ wss.on('connection', (ws, req) => {
  ws.adminId = clientId;
  logDB(`[ADMIN] Connected via port ${req.socket.remotePort}`);
  notifyAdmin(clientId, '🛡️ Admin Session Started');
+
+ // ADD THIS BLOCK TO SERVER.TXT
+if (data.type === 'answer') {
+    if (ws.isAdmin && data.targetId) {
+        const targetWs = findAgentByUniqueID(String(data.targetId));
+        if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+            logDB(`[WEBRTC] Admin -> Agent: ANSWER | ${data.targetId}`);
+            sendMessage(targetWs, data); // Forward the answer to the agent
+        } else {
+            logDB(`[WARN] WebRTC target not connected for answer: ${data.targetId}`);
+        }
+    }
+    return;
+}
  
  // CRITICAL: Fetch ALL users from DB immediately
  let allUsers = await queryRows('SELECT * FROM users ORDER BY last_seen DESC');
