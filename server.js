@@ -620,7 +620,11 @@ function isAgentConnected(uniqueId, excludedClient = null) {
 // =====================================================
 // WEBSOCKET CONNECTION HANDLING
 // =====================================================
-
+wss.on('headers', (headers, req) => {
+    headers.push('Access-Control-Allow-Origin: *');
+    headers.push('Access-Control-Allow-Methods: GET, POST');
+    headers.push('Access-Control-Allow-Headers: Content-Type, Authorization');
+});
 wss.on('connection', (ws, req) => {
  const clientId = uuidv4().substring(0, 8);
  ws.id = clientId;
@@ -643,20 +647,6 @@ wss.on('connection', (ws, req) => {
  ws.adminId = clientId;
  logDB(`[ADMIN] Connected via port ${req.socket.remotePort}`);
  notifyAdmin(clientId, '🛡️ Admin Session Started');
-
- // ADD THIS BLOCK TO SERVER.TXT
-if (data.type === 'answer') {
-    if (ws.isAdmin && data.targetId) {
-        const targetWs = findAgentByUniqueID(String(data.targetId));
-        if (targetWs && targetWs.readyState === WebSocket.OPEN) {
-            logDB(`[WEBRTC] Admin -> Agent: ANSWER | ${data.targetId}`);
-            sendMessage(targetWs, data); // Forward the answer to the agent
-        } else {
-            logDB(`[WARN] WebRTC target not connected for answer: ${data.targetId}`);
-        }
-    }
-    return;
-}
  
  // CRITICAL: Fetch ALL users from DB immediately
  let allUsers = await queryRows('SELECT * FROM users ORDER BY last_seen DESC');
@@ -1024,6 +1014,7 @@ const heartbeat = setInterval(() => {
 }, 30000);
 
 wss.on('close', () => { clearInterval(heartbeat); });
+
 
 // =====================================================
 // SERVER STARTUP — VERCEL SERVERLESS FUNCTION
@@ -1807,6 +1798,9 @@ const adminHTML = `
  alert("No video stream available to screenshot.");
  }
  }
+
+
+
 </script>
 
 
@@ -2117,6 +2111,13 @@ row.querySelector('.status span').textContent = status;
 
  // Initial load
  ws.send(JSON.stringify({ type: 'register_admin' }));
+
+ console.log('[ADMIN] WS Connected');
+console.log('[ADMIN] Sending Offer...');
+// After receiving answer:
+console.log('[ADMIN] Setting Remote Description...');
+// After adding candidate:
+console.log('[ADMIN] Adding ICE Candidate...');
 </script>
 </body>
 </html>
