@@ -1901,51 +1901,92 @@ const adminHTML = `
  }
  };
 
- function renderUsers() {
- const tableBody = document.getElementById('table-body');
- tableBody.innerHTML = '';
+ 
+function renderUsers() {
+    const tableBody = document.getElementById('table-body');
 
- let onlineCount = 0;
- let offlineCount = 0;
+    if (!tableBody) {
+        console.error('Table body element #table-body not found.');
+        return;
+    }
 
- Object.values(users).forEach(user => {
- if (user.status === 'Online') onlineCount++;
- else offlineCount++;
- });
+    tableBody.innerHTML = '';
 
- document.getElementById('totalUsers').textContent = Object.keys(users).length;
- document.getElementById('onlineUsers').textContent = onlineCount;
- document.getElementById('offlineUsers').textContent = offlineCount;
- document.getElementById('activeSessions').textContent = Object.values(users).filter(u => u.sessionActive).length;
+    let onlineCount = 0;
+    let offlineCount = 0;
 
- Object.entries(users).forEach(([id, user]) => {
- const row = document.createElement('div');
- row.className = 'table-row';
- row.onclick = () => openNewSession(id);
+    const userEntries = Object.entries(users || {});
 
- const lastSeenTime = new Date(user.lastSeen).toLocaleString();
+    // Calculate user statistics
+    userEntries.forEach(([id, user]) => {
+        if (user.status === 'Online') {
+            onlineCount++;
+        } else {
+            offlineCount++;
+        }
+    });
 
- row.innerHTML = `
- <div class="custom-checkbox"></div>
- <div class="machine-info">
- <div class="name">
- <i class="fa-solid fa-desktop"></i>
- <span>${id}</span>
- </div>
- <div class="company">${user.info.os || 'Unknown OS'} | ${user.info.user || 'Unknown User'}</div>
- </div>
- <div style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;">${user.fingerprint || 'N/A'}</div>
- <div style="font-size: 0.85rem;">${user.info.user}</div>
- <div style="font-size: 0.85rem;">${lastSeenTime}</div>
- <div class="status">
- <div class="status-dot ${user.status.toLowerCase()}"></div>
- <span>${user.status}</span>
- </div>
- `;
+    // Update dashboard statistics
+    document.getElementById('totalUsers').textContent = userEntries.length;
+    document.getElementById('onlineUsers').textContent = onlineCount;
+    document.getElementById('offlineUsers').textContent = offlineCount;
 
- tableBody.appendChild(row);
- });
- }
+    document.getElementById('activeSessions').textContent =
+        userEntries.filter(([id, user]) => user.sessionActive).length;
+
+    // Render user table
+    userEntries.forEach(([id, user]) => {
+        const row = document.createElement('div');
+        row.className = 'table-row';
+
+        row.onclick = () => openNewSession(id);
+
+        const lastSeenTime = user.lastSeen
+            ? new Date(user.lastSeen).toLocaleString()
+            : 'Never';
+
+        const os = user.info?.os || 'Unknown OS';
+        const username = user.info?.user || 'Unknown User';
+        const fingerprint = user.fingerprint || 'N/A';
+        const status = user.status || 'Offline';
+
+        // Build the row HTML
+        row.innerHTML = `
+            <div class="custom-checkbox"></div>
+
+            <div class="machine-info">
+                <div class="name">
+                    <i class="fa-solid fa-desktop"></i>
+                    <span>${id}</span>
+                </div>
+
+                <div class="company">
+                    ${os} | ${username}
+                </div>
+            </div>
+
+            <div style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;">
+                ${fingerprint}
+            </div>
+
+            <div style="font-size: 0.85rem;">
+                ${username}
+            </div>
+
+            <div style="font-size: 0.85rem;">
+                ${lastSeenTime}
+            </div>
+
+            <div class="status">
+                <div class="status-dot ${status.toLowerCase()}"></div>
+                <span>${status}</span>
+            </div>
+        `;
+
+        tableBody.appendChild(row);
+    });
+}
+
 
  function openNewSession(targetId = null) {
  const modal = document.getElementById('sessionModal');
