@@ -1805,6 +1805,7 @@ const adminHTML = `
 
 
 <!-- Interactive JavaScript -->
+
 <script>
  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
  const host = window.location.host;
@@ -1814,7 +1815,7 @@ const adminHTML = `
  let users = {};
  let sessions = {};
  const remoteVideo = document.getElementById('remoteVideo');
- const cursorOverlay = document.getElementById('cursorOverlay'); 
+ const cursorOverlay = document.getElementById('cursorOverlay');
 
  // --- HELPER FOR DETAILED LOGGING ---
  function logAdmin(msg) {
@@ -1822,7 +1823,7 @@ const adminHTML = `
  }
 
  ws.onopen = () => {
-     logAdmin("✅ Admin connected to C2");
+     logAdmin("Admin connected to C2");
      ws.send(JSON.stringify({ type: 'register_admin' }));
  };
 
@@ -1832,7 +1833,7 @@ const adminHTML = `
 
  if (data.type === 'registered') {
      ws.isAdmin = true;
-     logAdmin("✅ Admin registered successfully");
+     logAdmin("Admin registered successfully");
  }
  else if (data.type === 'init_users') {
      users = {};
@@ -1848,7 +1849,7 @@ const adminHTML = `
          };
      });
      renderUsers();
-     logAdmin("🔄 User list initialized");
+     logAdmin("User list initialized");
  }
  else if (data.type === 'user_update') {
      if (!users[data.id]) {
@@ -1883,23 +1884,23 @@ const adminHTML = `
 
  // 1. Receive Offer from Agent (via Server)
  else if (data.type === 'offer') {
-     logAdmin(`📥 Received OFFER from Agent: ${data.targetId}`);
-     
+     logAdmin(`Received OFFER from Agent: ${data.targetId}`);
+
      if (sessions[data.targetId]) {
          const pc = sessions[data.targetId].pc;
-         
-         logAdmin(`📝 Setting Remote Description...`);
+
+         logAdmin("Setting Remote Description...");
          pc.setRemoteDescription(new RTCSessionDescription(data.offer))
          .then(() => {
-             logAdmin(`✅ Remote Description Set`);
+             logAdmin("Remote Description Set");
              return pc.createAnswer();
          })
          .then(localAnswer => {
-             logAdmin(`📝 Created Answer`);
+             logAdmin("Created Answer");
              return pc.setLocalDescription(localAnswer);
          })
          .then(() => {
-             logAdmin(`📤 Sending ANSWER to Agent...`);
+             logAdmin("Sending ANSWER to Agent...");
              ws.send(JSON.stringify({
                  type: 'answer',
                  targetId: data.targetId,
@@ -1907,25 +1908,25 @@ const adminHTML = `
              }));
          })
          .catch(err => {
-             logAdmin(`❌ Error creating/sending answer: ${err.message}`);
+             logAdmin(`Error creating/sending answer: ${err.message}`);
              console.error("[WEBRTC] Error creating answer:", err);
          });
      } else {
-         logAdmin(`⚠️ No active session found for target: ${data.targetId}`);
+         logAdmin(`No active session found for target: ${data.targetId}`);
      }
  }
 
  // 2. Receive ICE Candidates from Agent
  else if (data.type === 'candidate') {
-     logAdmin(`📡 Received ICE Candidate from Agent: ${data.targetId}`);
+     logAdmin(`Received ICE Candidate from Agent: ${data.targetId}`);
      if (sessions[data.targetId]) {
          const pc = sessions[data.targetId].pc;
          pc.addIceCandidate(new RTCIceCandidate(data.candidate))
          .then(() => {
-             logAdmin(`✅ ICE Candidate Added Successfully`);
+             logAdmin("ICE Candidate Added Successfully");
          })
          .catch(err => {
-             logAdmin(`❌ Error adding ICE candidate: ${err.message}`);
+             logAdmin(`Error adding ICE candidate: ${err.message}`);
              console.error("[WEBRTC] Error adding ICE candidate:", err);
          });
      }
@@ -1933,23 +1934,23 @@ const adminHTML = `
 
  // 3. Receive ICE Candidates from Admin (if sent separately)
  else if (data.type === 'candidate_from_admin') {
-     logAdmin(`📡 Received ICE Candidate from Admin: ${data.id}`);
+     logAdmin(`Received ICE Candidate from Admin: ${data.id}`);
      if (sessions[data.id]) {
          const pc = sessions[data.id].pc;
          pc.addIceCandidate(new RTCIceCandidate(data.candidate))
          .catch(err => {
-             logAdmin(`❌ Error adding admin ICE candidate: ${err.message}`);
+             logAdmin(`Error adding admin ICE candidate: ${err.message}`);
          });
      }
  }
 
  } catch (err) {
-     logAdmin(`❌ Error parsing message: ${err.message}`);
+     logAdmin(`Error parsing message: ${err.message}`);
      console.error("[WS] Error parsing message:", err);
  }
  };
 
- 
+
 function renderUsers() {
  const tableBody = document.getElementById('table-body');
 
@@ -2042,11 +2043,11 @@ function renderUsers() {
  modal.classList.add('active');
 
  if (targetId) {
-     logAdmin(`🔗 Starting session for ${targetId}`);
-     
+     logAdmin(`Starting session for ${targetId}`);
+
      // Send join request to the selected agent
      ws.send(JSON.stringify({ type: 'join', targetId: targetId }));
-     logAdmin(`📨 Sent JOIN request to server`);
+     logAdmin("Sent JOIN request to server");
 
      // Initialize WebRTC for this session
      const pc = new RTCPeerConnection({
@@ -2061,7 +2062,7 @@ function renderUsers() {
      // Listen for ICE candidates from admin
      pc.onicecandidate = (event) => {
          if (event.candidate) {
-             logAdmin(`📡 Sending ICE Candidate...`);
+             logAdmin("Sending ICE Candidate...");
              ws.send(JSON.stringify({
                  type: 'candidate',
                  targetId: targetId,
@@ -2072,10 +2073,10 @@ function renderUsers() {
 
      // --- CRITICAL FIX: Handle Incoming Stream from Agent ---
      pc.ontrack = (event) => {
-         logAdmin(`✅ STREAM RECEIVED! Setting video source.`);
+         logAdmin("STREAM RECEIVED! Setting video source.");
          const videoElement = document.getElementById('remoteVideo');
          videoElement.srcObject = event.streams[0];
-         
+
          // Hide spinner, show video
          document.getElementById('connectingState').style.display = 'none';
          videoElement.style.display = 'block';
@@ -2084,21 +2085,21 @@ function renderUsers() {
      // --- CRITICAL FIX: Create and Send Answer when Offer is Received ---
      ws.onmessage = function(event) {
          const data = JSON.parse(event.data);
-         
+
          // If we receive an OFFER from the agent (via server), create an ANSWER
          if (data.type === 'offer' && data.targetId === targetId) {
-             logAdmin(`📥 Received Offer, creating Answer...`);
+             logAdmin("Received Offer, creating Answer...");
              pc.setRemoteDescription(new RTCSessionDescription(data.offer))
              .then(() => {
-                 logAdmin(`📝 Set Remote Description`);
+                 logAdmin("Set Remote Description");
                  return pc.createAnswer();
              })
              .then(answer => {
-                 logAdmin(`📝 Created Answer`);
+                 logAdmin("Created Answer");
                  return pc.setLocalDescription(answer);
              })
              .then(() => {
-                 logAdmin(`📤 Sending Answer to Agent...`);
+                 logAdmin("Sending Answer to Agent...");
                  ws.send(JSON.stringify({
                      type: 'answer',
                      targetId: targetId,
@@ -2106,20 +2107,20 @@ function renderUsers() {
                  }));
              })
              .catch(err => {
-                 logAdmin(`❌ Error creating answer: ${err.message}`);
+                 logAdmin(`Error creating answer: ${err.message}`);
                  console.error('[ADMIN] Error creating answer:', err);
              });
          }
 
          // Handle ICE Candidates from Agent
          if (data.type === 'candidate' && data.targetId === targetId) {
-             logAdmin(`📡 Adding ICE Candidate...`);
+             logAdmin("Adding ICE Candidate...");
              pc.addIceCandidate(new RTCIceCandidate(data.candidate))
              .then(() => {
-                 logAdmin(`✅ ICE Candidate Added`);
+                 logAdmin("ICE Candidate Added");
              })
              .catch(err => {
-                 logAdmin(`❌ Error adding candidate: ${err.message}`);
+                 logAdmin(`Error adding candidate: ${err.message}`);
                  console.error('[ADMIN] Error adding candidate:', err);
              });
          }
@@ -2163,6 +2164,7 @@ function renderUsers() {
 
  console.log('[ADMIN] WS Connected');
 </script>
+
 </body>
 </html>
 `;
