@@ -1794,7 +1794,7 @@ const adminHTML = `
  }
  }
 </script>
-`;
+
 
 <!-- Interactive JavaScript -->
 <script>
