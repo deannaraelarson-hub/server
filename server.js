@@ -2253,7 +2253,7 @@ ws.onmessage = async (event) => {
                 renderUsers();
                 logAdmin('User list initialized:', Object.keys(users).length);
                 break;
-                
+
                 case 'join_ack':
     logAdmin(
         'Agent acknowledged JOIN:',
@@ -2827,10 +2827,14 @@ function showSessionError(message) {
 // ==========================================
 
 function closeSession(event) {
-    if (event) {
-        event.stopPropagation();
-    }
-
+    console.error('[SESSION CLOSE TRIGGERED]', {
+        target: event?.target?.id || event?.target?.className || event?.target?.tagName,
+        currentTarget: event?.currentTarget?.id || event?.currentTarget?.className,
+        activeTargetId,
+        channelState: sessions[activeTargetId]?.channel?.readyState,
+        peerState: sessions[activeTargetId]?.pc?.connectionState
+    });
+    
     const targetId = activeTargetId;
 
     if (targetId && sessions[targetId]) {
