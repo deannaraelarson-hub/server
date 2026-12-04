@@ -2794,6 +2794,7 @@ function showSessionError(message) {
 // CLOSE ACTIVE SESSION
 // ==========================================
 
+
 function closeSession(event) {
     if (event) {
         event.stopPropagation();
@@ -2808,34 +2809,29 @@ function closeSession(event) {
 
     const session = sessions[targetId];
 
-    if (!session) {
-        logAdmin('Session not found:', targetId);
-        return;
-    }
-
     logAdmin('Closing session:', targetId);
 
-    if (session.channel) {
+    // Close the data channel.
+    if (session && session.channel) {
         logAdmin('Closing data channel.');
         session.channel.close();
     }
 
-    if (session.pc) {
+    // Close the peer connection.
+    if (session && session.pc) {
         logAdmin('Closing PeerConnection.');
         session.pc.close();
     }
 
+    // Remove the session.
     delete sessions[targetId];
 
-    activeTargetId = null;
-
-    logAdmin('Session cleanup completed:', targetId);
-}
-
-    if (targetId && users[targetId]) {
+    // Update user status.
+    if (users[targetId]) {
         users[targetId].sessionActive = false;
     }
 
+    // Close the session modal.
     const modal = document.getElementById('sessionModal');
 
     if (modal) {
@@ -2845,13 +2841,14 @@ function closeSession(event) {
     activeTargetId = null;
     frameReceived = false;
 
+    // Clear the remote screen.
     if (screenCanvas) {
         const ctx = screenCanvas.getContext('2d');
-
         ctx.fillStyle = '#05080e';
         ctx.fillRect(0, 0, screenCanvas.width, screenCanvas.height);
     }
 
+    // Reset connection status.
     if (connectingState) {
         connectingState.style.display = 'flex';
 
@@ -2877,7 +2874,10 @@ function closeSession(event) {
     }
 
     renderUsers();
+
+    logAdmin('Session cleanup completed:', targetId);
 }
+
 
 // ==========================================
 // FILTER USER TABLE
