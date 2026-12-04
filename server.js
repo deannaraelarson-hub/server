@@ -569,7 +569,7 @@ console.log(
 // WEBSOCKET SERVER
 // =====================================================
 
-const ws = new WebSocket.Server({ noServer: true });
+const wss = new WebSocket.Server({ noServer: true });
 
 // =====================================================
 // WEBSOCKET HELPERS
