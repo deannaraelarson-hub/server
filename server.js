@@ -845,120 +845,164 @@ ws.on('message', async (msgRaw) => {
 // REPLACE THIS SECTION IN server.txt
 
  // WEBRTC SIGNALING - CORRECTED FLOW WITH DETAILED LOGGING
- // ---------------------------------------------------------
- // Flow:
- // 1. Agent (payload) creates offer -> Server -> Admin
- // 2. Admin creates answer -> Server -> Agent
- // 3. ICE candidates flow both ways
- // ---------------------------------------------------------
- if (['offer', 'answer', 'candidate'].includes(data.type)) {
+// WEBRTC SIGNALING - CORRECTED FLOW WITH DETAILED LOGGING
+// ---------------------------------------------------------
+// Flow:
+// 1. Agent sends Offer -> Server creates Answer -> Server sends Answer to Agent
+// 2. Admin joins -> Server relays Agent's Offer to Admin
+// 3. Admin sends Answer -> Server relays Answer to Agent
+// 4. ICE Candidates flow both ways via the single PeerConnection
+// ---------------------------------------------------------
+
+if (['offer', 'answer', 'candidate'].includes(data.type)) {
  
-  // Case 1: Agent -> Server -> Admin (Offer or ICE)
-  if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
+ // Case 1: Agent -> Server (Offer or ICE Candidate)
+ if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
   
-   if (data.type === 'offer') {
-    logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
+  if (data.type === 'offer') {
+   logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
+   
+   try {
+    // 1. Check if we already have a peer connection for this agent
+    let peer = ws.peerConnection;
     
-    // --- START NEW LOGIC: Create Answer ---
-    try {
-     // 1. Create a new PeerConnection for this session
-     const peer = new WebSocketPeerConnection(ws); // Assuming you have a helper class, or use RTCPeerConnection directly
-     
-     // 2. Set the remote description (the Offer from the agent)
-     await peer.setRemoteDescription(new RTCSessionDescription(data.sdp));
-     
-     // 3. Create an Answer
-     const answer = await peer.createAnswer();
-     
-     // 4. Set the local description (the Answer)
-     await peer.setLocalDescription(answer);
-     
-     // 5. Send the Answer back to the Agent
-     sendMessage(ws, {
-      type: 'answer',
-      sdp: answer.sdp,
-      targetId: ws.uniqueId
+    // If not, create one
+    if (!peer) {
+     peer = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
      });
-     
-     logDB(`[WEBRTC] 📥 ADMIN ANSWER | Sent to: ${ws.uniqueId}`);
-     
-     // Store the peer connection for later use (ICE candidates, etc.)
      ws.peerConnection = peer;
      
-    } catch (err) {
-     logDB(`[WEBRTC ERROR] Failed to process offer from ${ws.uniqueId}: ${err.message}`);
+     // Listen for ICE candidates from the server-side peer and send them to the Agent
+     peer.onicecandidate = (event) => {
+      if (event.candidate) {
+       sendMessage(ws, {
+        type: 'candidate',
+        candidate: event.candidate,
+        targetId: ws.uniqueId
+       });
+      }
+     };
     }
-    // --- END NEW LOGIC ---
+
+    // 2. Set the remote description (the Offer from the agent)
+    await peer.setRemoteDescription(new RTCSessionDescription(data.sdp));
     
-   } else if (data.type === 'candidate') {
-    logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
+    // 3. Create an Answer
+    const answer = await peer.createAnswer();
     
-    // Forward ICE candidates to the admin side (if needed) or handle locally
-    // If using a proxy approach, you might need to forward these to the admin's peer connection too.
-    // For now, let's assume we just log it or forward to admin if they are connected.
+    // 4. Set the local description (the Answer)
+    await peer.setLocalDescription(answer);
     
-    // Find the admin client if needed, or just store candidate on the agent's peer
-    if (ws.peerConnection) {
-     ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
-    }
+    // 5. Send the Answer back to the Agent
+    sendMessage(ws, {
+     type: 'answer',
+     sdp: answer.sdp,
+     targetId: ws.uniqueId
+    });
+    
+    logDB(`[WEBRTC] 📥 ADMIN ANSWER | Sent to: ${ws.uniqueId}`);
+    
+    // Store the peer connection for later use (ICE candidates, etc.)
+    // Note: ws.peerConnection is already set above if it was null
+    
+   } catch (err) {
+    logDB(`[WEBRTC ERROR] Failed to process offer from ${ws.uniqueId}: ${err.message}`);
    }
    
-   return;
+  } else if (data.type === 'candidate') {
+   logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
+   
+   // Add the candidate to the existing peer connection
+   if (ws.peerConnection) {
+    try {
+     await ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+    } catch (e) {
+     logDB(`[WEBRTC WARN] Failed to add ICE candidate: ${e.message}`);
+    }
+   }
   }
+  
+  return;
+ }
 
-  // Case 2: Admin -> Server -> Agent (Answer or ICE)
-  if (ws.isAdmin && data.targetId) {
-   const targetWs = findAgentByUniqueID(String(data.targetId));
+ // Case 2: Admin -> Server (Answer or ICE Candidate)
+ if (ws.isAdmin && data.targetId) {
+  const targetWs = findAgentByUniqueID(String(data.targetId));
 
-   if (targetWs && targetWs.readyState === WebSocket.OPEN) {
-    if (data.type === 'answer') {
-     logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
-     
-     // Process the answer on the agent side if needed, or just forward
-     // Usually, the server acts as a signaling relay. 
-     // If the server is doing the SDP generation, it already sent the answer above.
-     // This block handles if the Admin manually sends an answer or ICE candidates.
-     
-     if (targetWs.peerConnection) {
-      targetWs.peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
-     }
-    } else if (data.type === 'candidate') {
-     logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
-     if (targetWs.peerConnection) {
-      targetWs.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+  if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+   
+   if (data.type === 'answer') {
+    logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
+    
+    // If the Admin is sending an answer (e.g., if Admin initiated), 
+    // we might need to set it on the server's peer connection if it exists.
+    // However, in our flow, the Server generates the Answer.
+    // This block handles if the Admin sends an answer manually or if we switch to Admin-initiated.
+    if (ws.peerConnection) {
+     try {
+      await ws.peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+     } catch (e) {
+      logDB(`[WEBRTC WARN] Failed to set admin answer: ${e.message}`);
      }
     }
     
+    // Also forward the answer to the Agent if it hasn't received it yet
+    // (In our current flow, the server sends the answer directly to the agent above, 
+    // so this might be redundant unless we change the flow to Admin-initiated)
     sendMessage(targetWs, data);
-   } else {
-    logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
+    
+   } else if (data.type === 'candidate') {
+    logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
+    
+    // Add the candidate to the existing peer connection
+    if (ws.peerConnection) {
+     try {
+      await ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+     } catch (e) {
+      logDB(`[WEBRTC WARN] Failed to add admin ICE candidate: ${e.message}`);
+     }
+    }
+    
+    // Forward the candidate to the Agent
+    sendMessage(targetWs, data);
    }
-   return;
+   
+  } else {
+   logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
   }
+  
+  return;
  }
+}
 
- // ADMIN JOIN -> SELECTED AGENT
- if (data.type === 'join') {
+// ADMIN JOIN -> SELECTED AGENT
+if (data.type === 'join') {
  if (!ws.isAdmin || !data.targetId) {
- return;
+  return;
  }
 
  const targetId = String(data.targetId);
  const targetWs = findAgentByUniqueID(targetId);
 
  if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, {
- type: 'join',
- targetId: targetId
- });
+  // Relay the join request to the agent
+  sendMessage(targetWs, {
+   type: 'join',
+   targetId: targetId
+  });
 
- logDB(`[JOIN] 🔗 Join request forwarded to agent: ${targetId}`);
+  logDB(`[JOIN] 🔗 Join request forwarded to agent: ${targetId}`);
+  
+  // Optional: If you want the agent to start capturing immediately upon join,
+  // you can trigger START_CAPTURE here or wait for the agent to send its own offer.
+  // In your current flow, the agent sends the offer after receiving the join ack.
  } else {
- logDB(`[JOIN ERROR] ❌ Agent not connected: ${targetId}`);
+  logDB(`[JOIN ERROR] ❌ Agent not connected: ${targetId}`);
  }
 
  return;
- }
+}
 
 
  // FORCE INSTALLATION / JOIN REQUEST
