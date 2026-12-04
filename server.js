@@ -569,7 +569,7 @@ console.log(
 // WEBSOCKET SERVER
 // =====================================================
 
-const wss = new WebSocket.Server({ noServer: true });
+const ws = new WebSocket.Server({ noServer: true });
 
 // =====================================================
 // WEBSOCKET HELPERS
@@ -845,163 +845,361 @@ ws.on('message', async (msgRaw) => {
 // REPLACE THIS SECTION IN server.txt
 
  // WEBRTC SIGNALING - CORRECTED FLOW WITH DETAILED LOGGING
-// WEBRTC SIGNALING - CORRECTED FLOW WITH DETAILED LOGGING
-// ---------------------------------------------------------
-// Flow:
-// 1. Agent sends Offer -> Server creates Answer -> Server sends Answer to Agent
-// 2. Admin joins -> Server relays Agent's Offer to Admin
-// 3. Admin sends Answer -> Server relays Answer to Agent
-// 4. ICE Candidates flow both ways via the single PeerConnection
-// ---------------------------------------------------------
 
-if (['offer', 'answer', 'candidate'].includes(data.type)) {
- 
- // Case 1: Agent -> Server (Offer or ICE Candidate)
- if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
-  
-  if (data.type === 'offer') {
-   logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
-   
-   try {
-    // 1. Check if we already have a peer connection for this agent
-    let peer = ws.peerConnection;
-    
-    // If not, create one
-    if (!peer) {
-     peer = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
-     });
-     ws.peerConnection = peer;
-     
-     // Listen for ICE candidates from the server-side peer and send them to the Agent
-     peer.onicecandidate = (event) => {
-      if (event.candidate) {
-       sendMessage(ws, {
-        type: 'candidate',
-        candidate: event.candidate,
-        targetId: ws.uniqueId
-       });
-      }
-     };
+// =====================================================
+// WEBRTC SIGNALING - SINGLE PEER CONNECTION ARCHITECTURE
+// Native Agent <----> Administrator Browser
+// Server acts ONLY as a signaling relay.
+// =====================================================
+
+
+// Find an administrator by its WebSocket connection ID.
+function findAdminByConnectionId(adminId) {
+    for (const client of wss.clients) {
+        if (
+            client.readyState === WebSocket.OPEN &&
+            client.isAdmin &&
+            client.id === adminId
+        ) {
+            return client;
+        }
     }
 
-    // 2. Set the remote description (the Offer from the agent)
-    await peer.setRemoteDescription(new RTCSessionDescription(data.sdp));
-    
-    // 3. Create an Answer
-    const answer = await peer.createAnswer();
-    
-    // 4. Set the local description (the Answer)
-    await peer.setLocalDescription(answer);
-    
-    // 5. Send the Answer back to the Agent
-    sendMessage(ws, {
-     type: 'answer',
-     sdp: answer.sdp,
-     targetId: ws.uniqueId
-    });
-    
-    logDB(`[WEBRTC] 📥 ADMIN ANSWER | Sent to: ${ws.uniqueId}`);
-    
-    // Store the peer connection for later use (ICE candidates, etc.)
-    // Note: ws.peerConnection is already set above if it was null
-    
-   } catch (err) {
-    logDB(`[WEBRTC ERROR] Failed to process offer from ${ws.uniqueId}: ${err.message}`);
-   }
-   
-  } else if (data.type === 'candidate') {
-   logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
-   
-   // Add the candidate to the existing peer connection
-   if (ws.peerConnection) {
-    try {
-     await ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
-    } catch (e) {
-     logDB(`[WEBRTC WARN] Failed to add ICE candidate: ${e.message}`);
-    }
-   }
-  }
-  
-  return;
- }
-
- // Case 2: Admin -> Server (Answer or ICE Candidate)
- if (ws.isAdmin && data.targetId) {
-  const targetWs = findAgentByUniqueID(String(data.targetId));
-
-  if (targetWs && targetWs.readyState === WebSocket.OPEN) {
-   
-   if (data.type === 'answer') {
-    logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
-    
-    // If the Admin is sending an answer (e.g., if Admin initiated), 
-    // we might need to set it on the server's peer connection if it exists.
-    // However, in our flow, the Server generates the Answer.
-    // This block handles if the Admin sends an answer manually or if we switch to Admin-initiated.
-    if (ws.peerConnection) {
-     try {
-      await ws.peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
-     } catch (e) {
-      logDB(`[WEBRTC WARN] Failed to set admin answer: ${e.message}`);
-     }
-    }
-    
-    // Also forward the answer to the Agent if it hasn't received it yet
-    // (In our current flow, the server sends the answer directly to the agent above, 
-    // so this might be redundant unless we change the flow to Admin-initiated)
-    sendMessage(targetWs, data);
-    
-   } else if (data.type === 'candidate') {
-    logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
-    
-    // Add the candidate to the existing peer connection
-    if (ws.peerConnection) {
-     try {
-      await ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
-     } catch (e) {
-      logDB(`[WEBRTC WARN] Failed to add admin ICE candidate: ${e.message}`);
-     }
-    }
-    
-    // Forward the candidate to the Agent
-    sendMessage(targetWs, data);
-   }
-   
-  } else {
-   logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
-  }
-  
-  return;
- }
+    return null;
 }
 
-// ADMIN JOIN -> SELECTED AGENT
-if (data.type === 'join') {
- if (!ws.isAdmin || !data.targetId) {
-  return;
- }
 
- const targetId = String(data.targetId);
- const targetWs = findAgentByUniqueID(targetId);
+// Find an agent by its unique ID.
+function getConnectedAgent(uniqueId) {
+    const target = findAgentByUniqueID(String(uniqueId));
 
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
-  // Relay the join request to the agent
-  sendMessage(targetWs, {
-   type: 'join',
-   targetId: targetId
-  });
+    if (
+        target &&
+        target.readyState === WebSocket.OPEN
+    ) {
+        return target;
+    }
 
-  logDB(`[JOIN] 🔗 Join request forwarded to agent: ${targetId}`);
-  
-  // Optional: If you want the agent to start capturing immediately upon join,
-  // you can trigger START_CAPTURE here or wait for the agent to send its own offer.
-  // In your current flow, the agent sends the offer after receiving the join ack.
- } else {
-  logDB(`[JOIN ERROR] ❌ Agent not connected: ${targetId}`);
- }
+    return null;
+}
 
- return;
+
+// Send signaling messages safely.
+function relayWebRTCMessage(target, payload, description) {
+    if (!target || target.readyState !== WebSocket.OPEN) {
+        logDB('[WEBRTC ERROR] Relay destination unavailable: ' + description);
+        return false;
+    }
+
+    try {
+        sendMessage(target, payload);
+
+        logDB('[WEBRTC RELAY] ' + description);
+
+        return true;
+
+    } catch (error) {
+        logDB('[WEBRTC ERROR] Relay failed: ' + error.message);
+        return false;
+    }
+}
+
+
+// =====================================================
+// ADMIN JOIN REQUEST
+// =====================================================
+
+if (data.type === 'join' || data.type === 'request_join') {
+
+    if (!ws.isAdmin) {
+        logDB('[JOIN ERROR] Non-administrator attempted to join an agent.');
+        return;
+    }
+
+    const targetId = String(data.targetId || '').trim();
+
+    if (!targetId) {
+        logDB('[JOIN ERROR] Missing target agent ID.');
+        return;
+    }
+
+    const targetWs = getConnectedAgent(targetId);
+
+    if (!targetWs) {
+        logDB('[JOIN ERROR] Agent not connected: ' + targetId);
+        return;
+    }
+
+    // Associate this agent with the requesting administrator.
+    targetWs.adminId = ws.id;
+
+    targetWs.sessionId =
+        data.sessionId ||
+        data.requestId ||
+        `${ws.id}_${targetId}`;
+
+    logDB(
+        '[JOIN] Administrator ' + ws.id +
+        ' connected to agent ' + targetId
+    );
+
+    const joinMessage = {
+        type: 'join',
+        targetId: targetId,
+        sessionId: targetWs.sessionId
+    };
+
+    relayWebRTCMessage(
+        targetWs,
+        joinMessage,
+        'JOIN forwarded to agent: ' + targetId
+    );
+
+    if (data.type === 'request_join') {
+        await logUserEvent(
+            targetId,
+            'ADMIN_JOIN',
+            'Admin ' + ws.id + ' requested desktop access'
+        );
+    }
+
+    return;
+}
+
+
+// =====================================================
+// AGENT JOIN ACKNOWLEDGEMENT
+// =====================================================
+
+if (data.type === 'join_ack') {
+
+    if (ws.isAdmin || !ws.uniqueId) {
+        return;
+    }
+
+    const admin = findAdminByConnectionId(ws.adminId);
+
+    if (!admin) {
+        logDB('[JOIN ERROR] Administrator unavailable for agent: ' + ws.uniqueId);
+        return;
+    }
+
+    relayWebRTCMessage(
+        admin,
+        {
+            ...data,
+            type: 'join_ack',
+            targetId: ws.uniqueId,
+            sessionId: ws.sessionId
+        },
+        'JOIN acknowledgement forwarded to administrator'
+    );
+
+    return;
+}
+
+
+// =====================================================
+// AGENT -> ADMINISTRATOR: SDP OFFER
+// =====================================================
+
+if (data.type === 'offer') {
+
+    if (ws.isAdmin || !ws.uniqueId) {
+        logDB('[WEBRTC ERROR] Invalid agent offer source.');
+        return;
+    }
+
+    const admin = findAdminByConnectionId(ws.adminId);
+
+    if (!admin) {
+        logDB('[WEBRTC ERROR] No administrator assigned to agent: ' + ws.uniqueId);
+        return;
+    }
+
+    if (!data.sdp) {
+        logDB('[WEBRTC ERROR] Agent offer has no SDP.');
+        return;
+    }
+
+    logDB('[WEBRTC] Agent SDP offer received: ' + ws.uniqueId);
+
+    relayWebRTCMessage(
+        admin,
+        {
+            type: 'offer',
+            sdp: data.sdp,
+            id: ws.uniqueId,
+            targetId: ws.uniqueId,
+            sessionId: ws.sessionId
+        },
+        'Agent offer forwarded to administrator'
+    );
+
+    return;
+}
+
+
+// =====================================================
+// ADMINISTRATOR -> AGENT: SDP ANSWER
+// =====================================================
+
+if (data.type === 'answer') {
+
+    if (!ws.isAdmin) {
+        logDB('[WEBRTC ERROR] Unauthorized SDP answer source.');
+        return;
+    }
+
+    const targetId = String(data.targetId || '').trim();
+
+    if (!targetId || !data.sdp) {
+        logDB('[WEBRTC ERROR] Invalid administrator SDP answer.');
+        return;
+    }
+
+    const targetWs = getConnectedAgent(targetId);
+
+    if (!targetWs || targetWs.adminId !== ws.id) {
+        logDB('[WEBRTC ERROR] SDP answer destination unavailable or unauthorized: ' + targetId);
+        return;
+    }
+
+    logDB('[WEBRTC] Administrator SDP answer received for: ' + targetId);
+
+    relayWebRTCMessage(
+        targetWs,
+        {
+            type: 'answer',
+            sdp: data.sdp,
+            targetId: targetId,
+            sessionId: targetWs.sessionId
+        },
+        'Administrator SDP answer forwarded to agent'
+    );
+
+    return;
+}
+
+
+// =====================================================
+// ICE CANDIDATES - BOTH DIRECTIONS
+// =====================================================
+
+if (
+    data.type === 'candidate' ||
+    data.type === 'ice_candidate'
+) {
+
+    if (!data.candidate) {
+        logDB('[WEBRTC WARN] Empty ICE candidate received.');
+        return;
+    }
+
+    // AGENT -> ADMINISTRATOR
+    if (!ws.isAdmin) {
+
+        if (!ws.uniqueId) {
+            logDB('[WEBRTC ERROR] ICE candidate from unidentified agent.');
+            return;
+        }
+
+        const admin = findAdminByConnectionId(ws.adminId);
+
+        if (!admin) {
+            logDB('[WEBRTC WARN] Administrator unavailable for ICE candidate.');
+            return;
+        }
+
+        relayWebRTCMessage(
+            admin,
+            {
+                type: 'candidate',
+                candidate: data.candidate,
+                targetId: ws.uniqueId,
+                sessionId: ws.sessionId
+            },
+            'Agent ICE candidate forwarded to administrator'
+        );
+
+        return;
+    }
+
+
+    // ADMINISTRATOR -> AGENT
+    const targetId = String(data.targetId || '').trim();
+
+    if (!targetId) {
+        logDB('[WEBRTC ERROR] Administrator ICE candidate has no target ID.');
+        return;
+    }
+
+    const targetWs = getConnectedAgent(targetId);
+
+    if (!targetWs || targetWs.adminId !== ws.id) {
+        logDB('[WEBRTC ERROR] ICE candidate destination unavailable or unauthorized: ' + targetId);
+        return;
+    }
+
+    relayWebRTCMessage(
+        targetWs,
+        {
+            type: 'ice_candidate',
+            candidate: data.candidate,
+            targetId: targetId,
+            sessionId: targetWs.sessionId
+        },
+        'Administrator ICE candidate forwarded to agent'
+    );
+
+    return;
+}
+
+
+// =====================================================
+// ADMINISTRATOR LEAVING
+// =====================================================
+
+if (
+    data.type === 'leave' ||
+    data.type === 'leave_session' ||
+    data.type === 'stop_capture'
+) {
+
+    if (!ws.isAdmin) {
+        logDB('[JOIN WARN] Leave command received from non-admin.');
+        return;
+    }
+
+    const targetId = String(data.targetId || '').trim();
+
+    if (!targetId) {
+        logDB('[JOIN ERROR] Leave command missing target ID.');
+        return;
+    }
+
+    const targetWs = getConnectedAgent(targetId);
+
+    if (targetWs && targetWs.adminId === ws.id) {
+
+        relayWebRTCMessage(
+            targetWs,
+            {
+                type: 'leave',
+                targetId: targetId,
+                sessionId: targetWs.sessionId
+            },
+            'Leave command forwarded to agent'
+        );
+
+        targetWs.adminId = null;
+        targetWs.sessionId = null;
+
+        logDB('[JOIN] Administrator disconnected from agent: ' + targetId);
+
+    }
+
+    return;
 }
 
 
@@ -1042,6 +1240,28 @@ if (data.type === 'join') {
  });
 
  ws.on('close', async () => {
+
+
+if (ws.isAdmin) {
+
+    for (const client of wss.clients) {
+
+        if (
+            !client.isAdmin &&
+            client.adminId === ws.id
+        ) {
+
+            client.adminId = null;
+            client.sessionId = null;
+
+            logDB(
+                '[WEBRTC] Administrator disconnected from agent: ' +
+                client.uniqueId
+            );
+        }
+    }
+}
+
  logDB(`[-] Client Disconnected: ${ws.id}`);
 
  if (!ws.isAdmin && ws.uniqueId) {
@@ -1944,6 +2164,21 @@ const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 const wsUrl = protocol + '//' + window.location.host + '/';
 const ws = new WebSocket(wsUrl);
 
+// ==========================================
+// WEBRTC ICE CONFIGURATION
+// ==========================================
+
+const ICE_CONFIGURATION = {
+    iceServers: [
+        {
+            urls: 'stun:stun.l.google.com:19302'
+        },
+        {
+            urls: 'stun:stun1.l.google.com:19302'
+        }
+    ]
+};
+
 let users = {};
 let sessions = {};
 
@@ -2396,17 +2631,19 @@ function openNewSession(targetId = null) {
 // HANDLE AGENT OFFER
 // ==========================================
 
-async function handleRemoteOffer(data) {
-    const targetId = data.targetId;
 
-    if (!targetId || !data.offer) {
-        logAdmin('Invalid offer received.');
+async function handleRemoteOffer(data) {
+    const targetId = data.targetId || data.id;
+    const offer = data.sdp || data.offer;
+
+    if (!targetId || !offer) {
+        logAdmin('Invalid offer received:', data);
         return;
     }
 
     const session = sessions[targetId];
 
-    if (!session) {
+    if (!session || !session.pc) {
         logAdmin('Offer received without active session:', targetId);
         return;
     }
@@ -2417,12 +2654,12 @@ async function handleRemoteOffer(data) {
         logAdmin('Received offer from agent:', targetId);
 
         await pc.setRemoteDescription(
-            new RTCSessionDescription(data.offer)
+            new RTCSessionDescription(offer)
         );
 
         logAdmin('Remote description successfully set.');
 
-        for (const candidate of session.candidates) {
+        for (const candidate of session.candidates || []) {
             await pc.addIceCandidate(
                 new RTCIceCandidate(candidate)
             );
@@ -2439,19 +2676,22 @@ async function handleRemoteOffer(data) {
         sendAdminMessage({
             type: 'answer',
             targetId,
-            answer: pc.localDescription
+            sdp: pc.localDescription
         });
 
         logAdmin('Answer sent to signaling server.');
+
     } catch (error) {
         console.error('[WEBRTC] Offer handling failed:', error);
         showSessionError('Failed to negotiate WebRTC connection.');
     }
 }
 
+
 // ==========================================
 // HANDLE AGENT ICE CANDIDATES
 // ==========================================
+
 
 async function handleRemoteCandidate(data) {
     const targetId = data.targetId || data.id;
@@ -2460,12 +2700,17 @@ async function handleRemoteCandidate(data) {
 
     const session = sessions[targetId];
 
-    if (!session) {
-        logAdmin('ICE candidate received without session:', targetId);
+    if (!session || !session.pc) {
+        logAdmin('ICE candidate received without active session:', targetId);
         return;
     }
 
     const pc = session.pc;
+
+    // Ensure candidate queue exists.
+    if (!session.candidates) {
+        session.candidates = [];
+    }
 
     try {
         if (!pc.remoteDescription) {
@@ -2479,10 +2724,12 @@ async function handleRemoteCandidate(data) {
         );
 
         logAdmin('Remote ICE candidate successfully added.');
+
     } catch (error) {
         console.error('[WEBRTC] ICE candidate error:', error);
     }
 }
+
 
 // ==========================================
 // RENDER INCOMING JPEG FRAMES
