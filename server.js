@@ -792,55 +792,57 @@ ws.on('message', async (msgRaw) => {
  }
 
  // HEARTBEAT
- if (data.type === 'heartbeat') {
- if (!ws.isAdmin && ws.uniqueId) {
- const now = Date.now();
+if (data.type === 'heartbeat') {
 
- // Update memory fallback
- if (memoryUsers[ws.uniqueId]) {
- memoryUsers[ws.uniqueId].last_seen = now;
- memoryUsers[ws.uniqueId].status = 'Online';
- }
+    if (!ws.isAdmin && ws.uniqueId) {
+        const now = Date.now();
 
- // Update Turso database
- try {
- const client = await getDB();
+        if (memoryUsers[ws.uniqueId]) {
+            memoryUsers[ws.uniqueId].last_seen = now;
+            memoryUsers[ws.uniqueId].status = 'Online';
+        }
 
- await client.execute({
- sql: `
- UPDATE users
- SET last_seen = ?
- WHERE id = ?
- `,
- args: [now, ws.uniqueId]
- });
+        try {
+            const client = await getDB();
 
- await logUserEvent(
- ws.uniqueId,
- 'HEARTBEAT',
- `Last seen: ${new Date(now).toISOString()}`
- );
+            await client.execute({
+                sql: `
+                    UPDATE users
+                    SET last_seen = ?
+                    WHERE id = ?
+                `,
+                args: [now, ws.uniqueId]
+            });
 
- } catch (error) {
- console.error(
- `[HEARTBEAT] Database update failed for ${ws.uniqueId}:`,
- error.message
- );
- }
+            await logUserEvent(
+                ws.uniqueId,
+                'HEARTBEAT',
+                `Last seen: ${new Date(now).toISOString()}`
+            );
 
- // Notify admins of heartbeat to keep UI fresh without full refresh
- for (const client of wss.clients) {
- if (client.readyState === WebSocket.OPEN && client.isAdmin) {
- sendMessage(client, {
- type: 'heartbeat',
- id: ws.uniqueId,
- lastSeen: now
- });
- }
- }
- }
- return;
- }
+        } catch (error) {
+            console.error(
+                `[HEARTBEAT] Database update failed for ${ws.uniqueId}:`,
+                error.message
+            );
+        }
+
+        for (const adminClient of wss.clients) {
+            if (
+                adminClient.readyState === WebSocket.OPEN &&
+                adminClient.isAdmin
+            ) {
+                sendMessage(adminClient, {
+                    type: 'heartbeat',
+                    id: ws.uniqueId,
+                    lastSeen: now
+                });
+            }
+        }
+    }
+
+    return;
+}
 
 // REPLACE THIS SECTION IN server.txt
 
@@ -1203,123 +1205,38 @@ if (
 }
 
 
- // FORCE INSTALLATION / JOIN REQUEST
- if (data.type === 'request_join') {
- if (ws.isAdmin) {
- const targetWs = findAgentByUniqueID(String(data.targetId));
 
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, {
- type: 'request_join',
- targetId: data.targetId,
- from: 'admin'
- });
-
- logDB(`[ADMIN] 🚀 Requested join to ${data.targetId}`);
-
- await logUserEvent(
- data.targetId,
- 'ADMIN_JOIN',
- `Admin ${ws.id} requested join`
- );
-
- } else {
- logDB(`[WARN] ⚠️ Agent ${data.targetId} not connected for join`);
- }
- }
- return;
- }
-
- } catch (error) {
- logDB(`[ERR] ❌ Message processing error: ${error.message}`);
- }
- });
-
- ws.on('pong', () => {
- ws.isAlive = true;
- });
-
- ws.on('close', async () => {
-
-
-if (ws.isAdmin) {
-
-    for (const client of wss.clients) {
-
-        if (
-            !client.isAdmin &&
-            client.adminId === ws.id
-        ) {
-
-            client.adminId = null;
-            client.sessionId = null;
-
-            logDB(
-                '[WEBRTC] Administrator disconnected from agent: ' +
-                client.uniqueId
-            );
-        }
-    }
-}
-
- logDB(`[-] Client Disconnected: ${ws.id}`);
-
- if (!ws.isAdmin && ws.uniqueId) {
- const uniqueId = ws.uniqueId;
-
- if (!isAgentConnected(uniqueId, ws)) {
-
- // Update memory fallback
- if (memoryUsers[uniqueId]) {
- memoryUsers[uniqueId].status = 'Offline';
- memoryUsers[uniqueId].last_seen = Date.now();
- }
-
- // Update Turso database
- try {
- const client = await getDB();
-
- await client.execute({
- sql: `
- UPDATE users
- SET status = 'Offline', last_seen = ?
- WHERE id = ?
- `,
- args: [Date.now(), uniqueId]
- });
-
- logDB(`[AGENT] 🔴 Offline: ${uniqueId}`);
-
- await logUserEvent(
- uniqueId,
- 'OFFLINE',
- `Disconnected at ${new Date().toISOString()}`
- );
-
- } catch (error) {
- logDB(`[DB ERR] Disconnect update: ${error.message}`);
- }
- }
- }
-
- broadcastToAdmins(ws, { type: 'refresh_users' });
- });
-
- ws.on('error', (error) => {
- logDB(`[WS ERR] ${ws.id}: ${error.message}`);
- });
-});
 
 // =====================================================
 // WEBSOCKET HEARTBEAT
 // =====================================================
 
 const heartbeat = setInterval(() => {
- for (const ws of wss.clients) {
- if (ws.isAlive === false) { ws.terminate(); continue; }
- ws.isAlive = false;
- if (ws.readyState === WebSocket.OPEN) { ws.ping(); }
- }
+    for (const client of wss.clients) {
+
+        if (client.readyState !== WebSocket.OPEN) {
+            continue;
+        }
+
+        if (client.isAlive === false) {
+            logDB(
+                `[HEARTBEAT TIMEOUT] Terminating client ${client.id} | Admin: ${client.isAdmin}`
+            );
+
+            client.terminate();
+            continue;
+        }
+
+        client.isAlive = false;
+
+        client.ping((error) => {
+            if (error) {
+                logDB(
+                    `[HEARTBEAT ERROR] Client ${client.id}: ${error.message}`
+                );
+            }
+        });
+    }
 }, 30000);
 
 wss.on('close', () => { clearInterval(heartbeat); });
@@ -2227,7 +2144,8 @@ ws.onerror = (error) => {
 ws.onclose = (event) => {
     logAdmin('WebSocket connection closed.', {
         code: event.code,
-        reason: event.reason
+        reason: event.reason,
+         wasClean: event.wasClean
     });
 };
 
@@ -2666,7 +2584,7 @@ async function handleRemoteOffer(data) {
     const offer = data.sdp || data.offer;
 
     if (!targetId || !offer) {
-        logAdmin('Invalid offer received:', data);
+        logAdmin('Invalid WebRTC offer received.');
         return;
     }
 
@@ -2681,6 +2599,10 @@ async function handleRemoteOffer(data) {
 
     try {
         logAdmin('Received offer from agent:', targetId);
+
+        if (pc.signalingState !== 'stable') {
+            logAdmin('Unexpected signaling state:', pc.signalingState);
+        }
 
         await pc.setRemoteDescription(
             new RTCSessionDescription(offer)
@@ -2715,7 +2637,6 @@ async function handleRemoteOffer(data) {
         showSessionError('Failed to negotiate WebRTC connection.');
     }
 }
-
 
 // ==========================================
 // HANDLE AGENT ICE CANDIDATES
@@ -2880,21 +2801,36 @@ function closeSession(event) {
 
     const targetId = activeTargetId;
 
-    if (targetId && sessions[targetId]) {
-        const session = sessions[targetId];
-
-        if (session.channel) {
-            session.channel.close();
-        }
-
-        if (session.pc) {
-            session.pc.close();
-        }
-
-        delete sessions[targetId];
-
-        logAdmin('Closed session:', targetId);
+    if (!targetId) {
+        logAdmin('No active session to close.');
+        return;
     }
+
+    const session = sessions[targetId];
+
+    if (!session) {
+        logAdmin('Session not found:', targetId);
+        return;
+    }
+
+    logAdmin('Closing session:', targetId);
+
+    if (session.channel) {
+        logAdmin('Closing data channel.');
+        session.channel.close();
+    }
+
+    if (session.pc) {
+        logAdmin('Closing PeerConnection.');
+        session.pc.close();
+    }
+
+    delete sessions[targetId];
+
+    activeTargetId = null;
+
+    logAdmin('Session cleanup completed:', targetId);
+}
 
     if (targetId && users[targetId]) {
         users[targetId].sessionActive = false;
