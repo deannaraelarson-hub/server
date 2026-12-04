@@ -1810,7 +1810,6 @@ const adminHTML = `
 
  </div>
 </div>
-
 <script>
  function toggleFullScreen() {
  const video = document.getElementById('remoteVideo');
