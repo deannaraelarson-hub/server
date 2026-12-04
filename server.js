@@ -1942,7 +1942,6 @@ const adminHTML = `
 
 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 const wsUrl = protocol + '//' + window.location.host + '/';
-
 const ws = new WebSocket(wsUrl);
 
 let users = {};
@@ -1981,7 +1980,6 @@ function sendAdminMessage(payload) {
 ws.onopen = () => {
     logAdmin('WebSocket connected.');
 
-    // Register only once, after connection opens.
     sendAdminMessage({
         type: 'register_admin'
     });
@@ -2003,7 +2001,6 @@ ws.onclose = (event) => {
 // ==========================================
 
 ws.onmessage = async (event) => {
-
     let data;
 
     try {
@@ -2016,68 +2013,39 @@ ws.onmessage = async (event) => {
     logAdmin('Received message:', data.type);
 
     try {
-
         switch (data.type) {
 
-            // -------------------------------
-            // ADMIN REGISTRATION
-            // -------------------------------
-
             case 'registered':
-
                 ws.isAdmin = true;
-
                 logAdmin('Administrator registered successfully.');
-
                 break;
 
-            // -------------------------------
-            // INITIAL USER LIST
-            // -------------------------------
-
             case 'init_users':
-
                 users = {};
 
                 (data.users || []).forEach(user => {
-
                     users[user.id] = {
                         status: user.status === 'Online' ? 'Online' : 'Offline',
-
                         info: {
                             os: user.os,
                             user: user.user
                         },
-
                         lastSeen: user.last_seen
                             ? user.last_seen * 1000
                             : null,
-
                         sessionActive: false,
-
                         serialNumber: user.serial_number || 'N/A',
-
                         ip: user.ip || 'Unknown',
-
                         fingerprint: user.fingerprint || 'N/A'
                     };
-
                 });
 
                 renderUsers();
-
                 logAdmin('User list initialized:', Object.keys(users).length);
-
                 break;
 
-            // -------------------------------
-            // USER UPDATE
-            // -------------------------------
-
             case 'user_update': {
-
                 const id = data.id;
-
                 if (!id) break;
 
                 if (!users[id]) {
@@ -2103,85 +2071,46 @@ ws.onmessage = async (event) => {
                     data.info?.fingerprint || users[id].fingerprint;
 
                 renderUsers();
-
                 break;
             }
 
-            // -------------------------------
-            // HEARTBEAT
-            // -------------------------------
-
             case 'heartbeat':
-
                 if (users[data.id]) {
-
-                    users[data.id].lastSeen =
-                        data.lastSeen || Date.now();
-
+                    users[data.id].lastSeen = data.lastSeen || Date.now();
                     users[data.id].status = 'Online';
-
                     renderUsers();
                 }
-
                 break;
 
-            // -------------------------------
-            // REFRESH USERS
-            // -------------------------------
-
             case 'refresh_users':
-
                 sendAdminMessage({
                     type: 'register_admin'
                 });
-
                 break;
-
-            // -------------------------------
-            // WEBRTC OFFER
-            // -------------------------------
 
             case 'offer':
-
                 await handleRemoteOffer(data);
-
                 break;
-
-            // -------------------------------
-            // WEBRTC ICE CANDIDATE
-            // -------------------------------
 
             case 'candidate':
             case 'candidate_from_agent':
-
                 await handleRemoteCandidate(data);
-
                 break;
-
-            // -------------------------------
-            // OTHER MESSAGES
-            // -------------------------------
 
             default:
-
                 logAdmin('Unhandled server message:', data.type);
-
                 break;
         }
-
     } catch (error) {
-
         console.error('[ADMIN] Message handling error:', error);
-
     }
 };
 
 // ==========================================
-// RENDER USERS
+// RENDER USERS - NO HTML TEMPLATE LITERALS
 // ==========================================
 
 function renderUsers() {
-
     const tableBody = document.getElementById('table-body');
 
     if (!tableBody) {
@@ -2189,7 +2118,7 @@ function renderUsers() {
         return;
     }
 
-    tableBody.innerHTML = '';
+    tableBody.replaceChildren();
 
     const entries = Object.entries(users);
 
@@ -2198,22 +2127,20 @@ function renderUsers() {
     let activeCount = 0;
 
     entries.forEach(([id, user]) => {
-
         if (user.status === 'Online') {
             onlineCount++;
         } else {
             offlineCount++;
         }
 
-        if (user.sessionActive) {
+        if (user.sessionActive || sessions[id]) {
             activeCount++;
         }
-
     });
 
-    const setText = (id, value) => {
-        const element = document.getElementById(id);
-        if (element) element.textContent = value;
+    const setText = (elementId, value) => {
+        const element = document.getElementById(elementId);
+        if (element) element.textContent = String(value);
     };
 
     setText('totalUsers', entries.length);
@@ -2222,67 +2149,84 @@ function renderUsers() {
     setText('activeSessions', activeCount);
 
     entries.forEach(([id, user]) => {
-
         const row = document.createElement('div');
-
         row.className = 'table-row';
+        row.dataset.userId = id;
 
-        row.onclick = () => openNewSession(id);
+        const checkbox = document.createElement('div');
+        checkbox.className = 'custom-checkbox';
 
-        const lastSeenTime = user.lastSeen
-            ? new Date(user.lastSeen).toLocaleString()
-            : 'Never';
+        const machineInfo = document.createElement('div');
+        machineInfo.className = 'machine-info';
+
+        const name = document.createElement('div');
+        name.className = 'name';
+
+        const desktopIcon = document.createElement('i');
+        desktopIcon.className = 'fa-solid fa-desktop';
+
+        const nameText = document.createElement('span');
+        nameText.textContent = id;
+
+        name.append(desktopIcon, nameText);
+
+        const company = document.createElement('div');
+        company.className = 'company';
 
         const os = user.info?.os || 'Unknown OS';
         const username = user.info?.user || 'Unknown User';
 
-        const fingerprint = user.fingerprint || 'N/A';
+        company.textContent = os + ' | ' + username;
+
+        machineInfo.append(name, company);
+
+        const fingerprint = document.createElement('div');
+        fingerprint.className = 'fingerprint';
+        fingerprint.style.fontSize = '.8rem';
+        fingerprint.style.color = 'var(--text-muted)';
+        fingerprint.style.wordBreak = 'break-all';
+        fingerprint.textContent = user.fingerprint || 'N/A';
+
+        const usernameElement = document.createElement('div');
+        usernameElement.className = 'username';
+        usernameElement.style.fontSize = '.85rem';
+        usernameElement.textContent = username;
+
+        const lastSeen = document.createElement('div');
+        lastSeen.className = 'last-seen';
+        lastSeen.style.fontSize = '.85rem';
+        lastSeen.textContent = user.lastSeen
+            ? new Date(user.lastSeen).toLocaleString()
+            : 'Never';
+
+        const statusContainer = document.createElement('div');
+        statusContainer.className = 'status';
+
+        const statusDot = document.createElement('div');
+        statusDot.className = 'status-dot';
+
         const status = user.status || 'Offline';
+        statusDot.classList.add(status.toLowerCase());
 
-        row.innerHTML = `
-            <div class="custom-checkbox"></div>
+        const statusText = document.createElement('span');
+        statusText.textContent = status;
 
-            <div class="machine-info">
-                <div class="name">
-                    <i class="fa-solid fa-desktop"></i>
-                    <span></span>
-                </div>
-                <div class="company"></div>
-            </div>
+        statusContainer.append(statusDot, statusText);
 
-            <div class="fingerprint"
-                 style="font-size:.8rem;color:var(--text-muted);word-break:break-all;">
-            </div>
-
-            <div class="username" style="font-size:.85rem;"></div>
-
-            <div class="last-seen" style="font-size:.85rem;"></div>
-
-            <div class="status">
-                <div class="status-dot"></div>
-                <span></span>
-            </div>
-        `;
-
-        row.querySelector('.name span').textContent = id;
-
-        row.querySelector('.company').textContent =
-            os + ' | ' + username;
-
-        row.querySelector('.fingerprint').textContent = fingerprint;
-
-        row.querySelector('.username').textContent = username;
-
-        row.querySelector('.last-seen').textContent = lastSeenTime;
-
-        row.querySelector('.status-dot').classList.add(
-            status.toLowerCase()
+        row.append(
+            checkbox,
+            machineInfo,
+            fingerprint,
+            usernameElement,
+            lastSeen,
+            statusContainer
         );
 
-        row.querySelector('.status span').textContent = status;
+        row.addEventListener('click', () => {
+            openNewSession(id);
+        });
 
         tableBody.appendChild(row);
-
     });
 }
 
@@ -2291,7 +2235,6 @@ function renderUsers() {
 // ==========================================
 
 function openNewSession(targetId = null) {
-
     if (!targetId) return;
 
     if (ws.readyState !== WebSocket.OPEN) {
@@ -2299,7 +2242,6 @@ function openNewSession(targetId = null) {
         return;
     }
 
-    // Prevent duplicate sessions for the same machine.
     if (sessions[targetId]) {
         logAdmin('Session already exists:', targetId);
         return;
@@ -2310,7 +2252,13 @@ function openNewSession(targetId = null) {
 
     const modal = document.getElementById('sessionModal');
 
-    modal.classList.add('active');
+    if (modal) {
+        modal.classList.add('active');
+    }
+
+    if (users[targetId]) {
+        users[targetId].sessionActive = true;
+    }
 
     const machineName = document.getElementById('modalMachineName');
 
@@ -2324,56 +2272,45 @@ function openNewSession(targetId = null) {
 
     if (connectingState) {
         connectingState.style.display = 'flex';
+
+        const heading = connectingState.querySelector('h2');
+        const paragraph = connectingState.querySelector('p');
+
+        if (heading) heading.textContent = 'Establishing Secure Connection';
+        if (paragraph) paragraph.textContent =
+            'Handshaking with remote machine...';
     }
 
     if (screenCanvas) {
-
         const ctx = screenCanvas.getContext('2d');
 
         ctx.fillStyle = '#05080e';
-
-        ctx.fillRect(
-            0,
-            0,
-            screenCanvas.width,
-            screenCanvas.height
-        );
+        ctx.fillRect(0, 0, screenCanvas.width, screenCanvas.height);
     }
+
+    renderUsers();
 
     logAdmin('Creating PeerConnection:', targetId);
 
-    // CREATE PEER CONNECTION BEFORE SENDING JOIN.
     const pc = new RTCPeerConnection({
-
         iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' }
         ]
-
     });
 
-    sessions[targetId] = {
-
-        pc: pc,
-
+    const session = {
+        pc,
         adminWs: ws,
-
         candidates: [],
-
         channel: null,
-
         connected: false,
-
         frameCount: 0
-
     };
 
-    // -------------------------------
-    // ICE CONNECTION STATE
-    // -------------------------------
+    sessions[targetId] = session;
 
     pc.oniceconnectionstatechange = () => {
-
         logAdmin('ICE state:', pc.iceConnectionState);
 
         if (pc.iceConnectionState === 'failed') {
@@ -2383,130 +2320,76 @@ function openNewSession(targetId = null) {
         if (pc.iceConnectionState === 'disconnected') {
             logAdmin('ICE connection temporarily disconnected.');
         }
-
     };
 
     pc.onconnectionstatechange = () => {
-
         logAdmin('PeerConnection state:', pc.connectionState);
 
         if (pc.connectionState === 'connected') {
-
-            sessions[targetId].connected = true;
-
+            session.connected = true;
         }
 
         if (pc.connectionState === 'failed') {
-
             showSessionError('Remote connection failed.');
-
         }
 
         if (pc.connectionState === 'closed') {
-
             logAdmin('PeerConnection closed.');
-
         }
-
     };
 
     pc.onsignalingstatechange = () => {
-
         logAdmin('Signaling state:', pc.signalingState);
-
     };
 
-    // -------------------------------
-    // ADMIN ICE CANDIDATES
-    // -------------------------------
-
     pc.onicecandidate = (event) => {
-
         if (!event.candidate) return;
 
         logAdmin('Sending administrator ICE candidate.');
 
         sendAdminMessage({
-
             type: 'candidate',
-
-            targetId: targetId,
-
+            targetId,
             candidate: event.candidate
-
         });
-
     };
 
-    // -------------------------------
-    // INCOMING DATA CHANNEL
-    // -------------------------------
-
     pc.ondatachannel = (event) => {
-
         const channel = event.channel;
 
         logAdmin('Remote DataChannel received:', channel.label);
 
         channel.binaryType = 'arraybuffer';
-
-        sessions[targetId].channel = channel;
+        session.channel = channel;
 
         channel.onopen = () => {
-
             logAdmin('JPEG frame channel OPEN.');
-
         };
 
         channel.onclose = () => {
-
             logAdmin('JPEG frame channel CLOSED.');
-
         };
 
         channel.onerror = (error) => {
-
             console.error('[SCREEN] DataChannel error:', error);
-
         };
 
         channel.onmessage = async (message) => {
-
             await renderIncomingFrame(targetId, message.data);
-
         };
-
     };
-
-    // -------------------------------
-    // OPTIONAL VIDEO TRACK HANDLER
-    // -------------------------------
 
     pc.ontrack = (event) => {
-
         logAdmin('Remote WebRTC video track received.');
-
         logAdmin('Video tracks:', event.streams?.length || 0);
-
-        // This implementation expects JPEG frames over
-        // a DataChannel. A video track requires a separate
-        // video-element rendering path.
     };
-
-    // -------------------------------
-    // SEND JOIN AFTER INITIALIZATION
-    // -------------------------------
 
     logAdmin('Sending JOIN request:', targetId);
 
     sendAdminMessage({
-
         type: 'join',
-
-        targetId: targetId
-
+        targetId
     });
-
 }
 
 // ==========================================
@@ -2514,7 +2397,6 @@ function openNewSession(targetId = null) {
 // ==========================================
 
 async function handleRemoteOffer(data) {
-
     const targetId = data.targetId;
 
     if (!targetId || !data.offer) {
@@ -2525,16 +2407,13 @@ async function handleRemoteOffer(data) {
     const session = sessions[targetId];
 
     if (!session) {
-
         logAdmin('Offer received without active session:', targetId);
-
         return;
     }
 
     const pc = session.pc;
 
     try {
-
         logAdmin('Received offer from agent:', targetId);
 
         await pc.setRemoteDescription(
@@ -2543,13 +2422,10 @@ async function handleRemoteOffer(data) {
 
         logAdmin('Remote description successfully set.');
 
-        // Process ICE candidates that arrived before the offer.
         for (const candidate of session.candidates) {
-
             await pc.addIceCandidate(
                 new RTCIceCandidate(candidate)
             );
-
         }
 
         session.candidates = [];
@@ -2561,25 +2437,16 @@ async function handleRemoteOffer(data) {
         logAdmin('Local answer created.');
 
         sendAdminMessage({
-
             type: 'answer',
-
-            targetId: targetId,
-
+            targetId,
             answer: pc.localDescription
-
         });
 
         logAdmin('Answer sent to signaling server.');
-
     } catch (error) {
-
         console.error('[WEBRTC] Offer handling failed:', error);
-
         showSessionError('Failed to negotiate WebRTC connection.');
-
     }
-
 }
 
 // ==========================================
@@ -2587,7 +2454,6 @@ async function handleRemoteOffer(data) {
 // ==========================================
 
 async function handleRemoteCandidate(data) {
-
     const targetId = data.targetId || data.id;
 
     if (!targetId || !data.candidate) return;
@@ -2595,25 +2461,17 @@ async function handleRemoteCandidate(data) {
     const session = sessions[targetId];
 
     if (!session) {
-
         logAdmin('ICE candidate received without session:', targetId);
-
         return;
-
     }
 
     const pc = session.pc;
 
     try {
-
         if (!pc.remoteDescription) {
-
             session.candidates.push(data.candidate);
-
             logAdmin('ICE candidate queued until remote description.');
-
             return;
-
         }
 
         await pc.addIceCandidate(
@@ -2621,13 +2479,9 @@ async function handleRemoteCandidate(data) {
         );
 
         logAdmin('Remote ICE candidate successfully added.');
-
     } catch (error) {
-
         console.error('[WEBRTC] ICE candidate error:', error);
-
     }
-
 }
 
 // ==========================================
@@ -2635,58 +2489,45 @@ async function handleRemoteCandidate(data) {
 // ==========================================
 
 async function renderIncomingFrame(targetId, frameData) {
-
     const session = sessions[targetId];
 
-    if (!session || !screenCanvas) return;
+    if (!session || !screenCanvas || activeTargetId !== targetId) {
+        return;
+    }
+
+    let bitmap;
 
     try {
-
         let blob;
 
         if (frameData instanceof Blob) {
-
             blob = frameData;
-
         } else if (frameData instanceof ArrayBuffer) {
-
-            blob = new Blob(
-                [frameData],
-                { type: 'image/jpeg' }
-            );
-
+            blob = new Blob([frameData], { type: 'image/jpeg' });
         } else if (ArrayBuffer.isView(frameData)) {
-
-            blob = new Blob(
-                [frameData],
-                { type: 'image/jpeg' }
-            );
-
+            blob = new Blob([frameData], { type: 'image/jpeg' });
         } else {
-
             console.warn('[SCREEN] Unsupported frame format:', typeof frameData);
-
             return;
-
         }
 
-        const bitmap = await createImageBitmap(blob);
+        bitmap = await createImageBitmap(blob);
+
+        // Recheck after asynchronous decoding.
+        if (sessions[targetId] !== session || activeTargetId !== targetId) {
+            return;
+        }
 
         const ctx = screenCanvas.getContext('2d');
 
-        // Preserve the actual remote screen resolution.
         if (
             screenCanvas.width !== bitmap.width ||
             screenCanvas.height !== bitmap.height
         ) {
-
             screenCanvas.width = bitmap.width;
-
             screenCanvas.height = bitmap.height;
-
         }
 
-        // Paint the JPEG frame.
         ctx.drawImage(
             bitmap,
             0,
@@ -2695,13 +2536,9 @@ async function renderIncomingFrame(targetId, frameData) {
             screenCanvas.height
         );
 
-        bitmap.close();
-
         session.frameCount++;
 
-        // Hide connecting overlay only after a real frame.
-        if (!frameReceived && activeTargetId === targetId) {
-
+        if (!frameReceived) {
             frameReceived = true;
 
             if (connectingState) {
@@ -2721,22 +2558,21 @@ async function renderIncomingFrame(targetId, frameData) {
             }
 
             logAdmin('FIRST REMOTE FRAME RENDERED.');
-
         }
 
-        if (session.frameCount === 1 ||
-            session.frameCount % 100 === 0) {
-
+        if (
+            session.frameCount === 1 ||
+            session.frameCount % 100 === 0
+        ) {
             logAdmin('Frames rendered:', session.frameCount);
-
         }
-
     } catch (error) {
-
         console.error('[SCREEN] JPEG rendering error:', error);
-
+    } finally {
+        if (bitmap) {
+            bitmap.close();
+        }
     }
-
 }
 
 // ==========================================
@@ -2744,43 +2580,32 @@ async function renderIncomingFrame(targetId, frameData) {
 // ==========================================
 
 function showSessionError(message) {
-
     logAdmin('Session error:', message);
 
-    if (connectingState) {
+    if (!connectingState) return;
 
-        connectingState.style.display = 'flex';
+    connectingState.style.display = 'flex';
 
-        const heading = connectingState.querySelector('h2');
+    const heading = connectingState.querySelector('h2');
+    const paragraph = connectingState.querySelector('p');
 
-        const paragraph = connectingState.querySelector('p');
-
-        if (heading) heading.textContent = 'Connection Problem';
-
-        if (paragraph) paragraph.textContent = message;
-
-    }
-
+    if (heading) heading.textContent = 'Connection Problem';
+    if (paragraph) paragraph.textContent = message;
 }
 
 // ==========================================
-// CLOSE REMOTE SESSION
+// CLOSE ACTIVE SESSION
 // ==========================================
 
 function closeSession(event) {
-
     if (event) {
         event.stopPropagation();
     }
 
-    const modal = document.getElementById('sessionModal');
+    const targetId = activeTargetId;
 
-    if (modal) {
-        modal.classList.remove('active');
-    }
-
-    // Close existing PeerConnections.
-    Object.entries(sessions).forEach(([id, session]) => {
+    if (targetId && sessions[targetId]) {
+        const session = sessions[targetId];
 
         if (session.channel) {
             session.channel.close();
@@ -2790,44 +2615,45 @@ function closeSession(event) {
             session.pc.close();
         }
 
-        logAdmin('Closed session:', id);
+        delete sessions[targetId];
 
-    });
+        logAdmin('Closed session:', targetId);
+    }
 
-    sessions = {};
+    if (targetId && users[targetId]) {
+        users[targetId].sessionActive = false;
+    }
+
+    const modal = document.getElementById('sessionModal');
+
+    if (modal) {
+        modal.classList.remove('active');
+    }
 
     activeTargetId = null;
-
     frameReceived = false;
 
     if (screenCanvas) {
-
         const ctx = screenCanvas.getContext('2d');
 
         ctx.fillStyle = '#05080e';
-
-        ctx.fillRect(
-            0,
-            0,
-            screenCanvas.width,
-            screenCanvas.height
-        );
-
+        ctx.fillRect(0, 0, screenCanvas.width, screenCanvas.height);
     }
 
     if (connectingState) {
-
         connectingState.style.display = 'flex';
 
         const heading = connectingState.querySelector('h2');
-
         const paragraph = connectingState.querySelector('p');
 
-        if (heading) heading.textContent = 'Establishing Secure Connection';
+        if (heading) {
+            heading.textContent = 'Establishing Secure Connection';
+        }
 
-        if (paragraph) paragraph.textContent =
-            'Handshaking with remote machine...';
-
+        if (paragraph) {
+            paragraph.textContent =
+                'Handshaking with remote machine...';
+        }
     }
 
     if (sessionTitle) {
@@ -2838,6 +2664,7 @@ function closeSession(event) {
         cursorOverlay.style.display = 'none';
     }
 
+    renderUsers();
 }
 
 // ==========================================
@@ -2845,7 +2672,6 @@ function closeSession(event) {
 // ==========================================
 
 function filterTable() {
-
     const searchInput = document.getElementById('searchInput');
 
     if (!searchInput) return;
@@ -2855,14 +2681,11 @@ function filterTable() {
     const rows = document.querySelectorAll('.table-row');
 
     rows.forEach(row => {
-
         const text = row.textContent.toLowerCase();
 
         row.style.display =
             text.includes(searchTerm) ? '' : 'none';
-
     });
-
 }
 
 // ==========================================
@@ -2870,17 +2693,12 @@ function filterTable() {
 // ==========================================
 
 function focusInput() {
+    if (!screenCanvas) return;
 
-    if (screenCanvas) {
+    screenCanvas.tabIndex = 0;
+    screenCanvas.focus();
 
-        screenCanvas.tabIndex = 0;
-
-        screenCanvas.focus();
-
-        logAdmin('Canvas focused for keyboard input.');
-
-    }
-
+    logAdmin('Canvas focused for keyboard input.');
 }
 
 // ==========================================
@@ -2888,31 +2706,19 @@ function focusInput() {
 // ==========================================
 
 async function toggleFullScreen() {
-
-    const container = document.getElementById(
-        'videoScreenContainer'
-    );
+    const container = document.getElementById('videoScreenContainer');
 
     if (!container) return;
 
     try {
-
         if (!document.fullscreenElement) {
-
             await container.requestFullscreen();
-
         } else {
-
             await document.exitFullscreen();
-
         }
-
     } catch (error) {
-
         console.error('[ADMIN] Fullscreen error:', error);
-
     }
-
 }
 
 // ==========================================
@@ -2920,40 +2726,29 @@ async function toggleFullScreen() {
 // ==========================================
 
 function takeScreenshot() {
-
     if (!screenCanvas || !frameReceived) {
-
         alert('No remote desktop frame is available.');
-
         return;
-
     }
 
     screenCanvas.toBlob(blob => {
-
         if (!blob) {
-
             alert('Screenshot could not be generated.');
-
             return;
-
         }
 
         const url = URL.createObjectURL(blob);
-
         const link = document.createElement('a');
 
         link.href = url;
+        link.download = 'remote_desktop_' + Date.now() + '.png';
 
-        link.download =
-            'remote_desktop_' + Date.now() + '.png';
-
+        document.body.appendChild(link);
         link.click();
+        link.remove();
 
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-
     }, 'image/png');
-
 }
 
 console.log('[ADMIN] Remote desktop controller initialized.');
