@@ -845,120 +845,163 @@ ws.on('message', async (msgRaw) => {
 // REPLACE THIS SECTION IN server.txt
 
  // WEBRTC SIGNALING - CORRECTED FLOW WITH DETAILED LOGGING
- // ---------------------------------------------------------
- // Flow:
- // 1. Agent (payload) creates offer -> Server -> Admin
- // 2. Admin creates answer -> Server -> Agent
- // 3. ICE candidates flow both ways
- // ---------------------------------------------------------
- if (['offer', 'answer', 'candidate'].includes(data.type)) {
+// ---------------------------------------------------------
+// Flow:
+// 1. Agent sends Offer -> Server creates Answer -> Server sends Answer to Agent
+// 2. Admin joins -> Server relays Agent's Offer to Admin
+// 3. Admin sends Answer -> Server relays Answer to Agent
+// 4. ICE Candidates flow both ways via the single PeerConnection
+// ---------------------------------------------------------
+
+if (['offer', 'answer', 'candidate'].includes(data.type)) {
  
-  // Case 1: Agent -> Server -> Admin (Offer or ICE)
-  if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
+ // Case 1: Agent -> Server (Offer or ICE Candidate)
+ if (!ws.isAdmin && data.targetId === 'admin' && ws.uniqueId) {
   
-   if (data.type === 'offer') {
-    logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
+  if (data.type === 'offer') {
+   logDB(`[WEBRTC] 📤 AGENT OFFER | From: ${ws.uniqueId}`);
+   
+   try {
+    // 1. Check if we already have a peer connection for this agent
+    let peer = ws.peerConnection;
     
-    // --- START NEW LOGIC: Create Answer ---
-    try {
-     // 1. Create a new PeerConnection for this session
-     const peer = new WebSocketPeerConnection(ws); // Assuming you have a helper class, or use RTCPeerConnection directly
-     
-     // 2. Set the remote description (the Offer from the agent)
-     await peer.setRemoteDescription(new RTCSessionDescription(data.sdp));
-     
-     // 3. Create an Answer
-     const answer = await peer.createAnswer();
-     
-     // 4. Set the local description (the Answer)
-     await peer.setLocalDescription(answer);
-     
-     // 5. Send the Answer back to the Agent
-     sendMessage(ws, {
-      type: 'answer',
-      sdp: answer.sdp,
-      targetId: ws.uniqueId
+    // If not, create one
+    if (!peer) {
+     peer = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
      });
-     
-     logDB(`[WEBRTC] 📥 ADMIN ANSWER | Sent to: ${ws.uniqueId}`);
-     
-     // Store the peer connection for later use (ICE candidates, etc.)
      ws.peerConnection = peer;
      
-    } catch (err) {
-     logDB(`[WEBRTC ERROR] Failed to process offer from ${ws.uniqueId}: ${err.message}`);
+     // Listen for ICE candidates from the server-side peer and send them to the Agent
+     peer.onicecandidate = (event) => {
+      if (event.candidate) {
+       sendMessage(ws, {
+        type: 'candidate',
+        candidate: event.candidate,
+        targetId: ws.uniqueId
+       });
+      }
+     };
     }
-    // --- END NEW LOGIC ---
+
+    // 2. Set the remote description (the Offer from the agent)
+    await peer.setRemoteDescription(new RTCSessionDescription(data.sdp));
     
-   } else if (data.type === 'candidate') {
-    logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
+    // 3. Create an Answer
+    const answer = await peer.createAnswer();
     
-    // Forward ICE candidates to the admin side (if needed) or handle locally
-    // If using a proxy approach, you might need to forward these to the admin's peer connection too.
-    // For now, let's assume we just log it or forward to admin if they are connected.
+    // 4. Set the local description (the Answer)
+    await peer.setLocalDescription(answer);
     
-    // Find the admin client if needed, or just store candidate on the agent's peer
-    if (ws.peerConnection) {
-     ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
-    }
+    // 5. Send the Answer back to the Agent
+    sendMessage(ws, {
+     type: 'answer',
+     sdp: answer.sdp,
+     targetId: ws.uniqueId
+    });
+    
+    logDB(`[WEBRTC] 📥 ADMIN ANSWER | Sent to: ${ws.uniqueId}`);
+    
+    // Store the peer connection for later use (ICE candidates, etc.)
+    // Note: ws.peerConnection is already set above if it was null
+    
+   } catch (err) {
+    logDB(`[WEBRTC ERROR] Failed to process offer from ${ws.uniqueId}: ${err.message}`);
    }
    
-   return;
+  } else if (data.type === 'candidate') {
+   logDB(`[WEBRTC] 📤 AGENT CANDIDATE | From: ${ws.uniqueId}`);
+   
+   // Add the candidate to the existing peer connection
+   if (ws.peerConnection) {
+    try {
+     await ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+    } catch (e) {
+     logDB(`[WEBRTC WARN] Failed to add ICE candidate: ${e.message}`);
+    }
+   }
   }
+  
+  return;
+ }
 
-  // Case 2: Admin -> Server -> Agent (Answer or ICE)
-  if (ws.isAdmin && data.targetId) {
-   const targetWs = findAgentByUniqueID(String(data.targetId));
+ // Case 2: Admin -> Server (Answer or ICE Candidate)
+ if (ws.isAdmin && data.targetId) {
+  const targetWs = findAgentByUniqueID(String(data.targetId));
 
-   if (targetWs && targetWs.readyState === WebSocket.OPEN) {
-    if (data.type === 'answer') {
-     logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
-     
-     // Process the answer on the agent side if needed, or just forward
-     // Usually, the server acts as a signaling relay. 
-     // If the server is doing the SDP generation, it already sent the answer above.
-     // This block handles if the Admin manually sends an answer or ICE candidates.
-     
-     if (targetWs.peerConnection) {
-      targetWs.peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
-     }
-    } else if (data.type === 'candidate') {
-     logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
-     if (targetWs.peerConnection) {
-      targetWs.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+  if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+   
+   if (data.type === 'answer') {
+    logDB(`[WEBRTC] 📥 ADMIN ANSWER | To: ${data.targetId}`);
+    
+    // If the Admin is sending an answer (e.g., if Admin initiated), 
+    // we might need to set it on the server's peer connection if it exists.
+    // However, in our flow, the Server generates the Answer.
+    // This block handles if the Admin sends an answer manually or if we switch to Admin-initiated.
+    if (ws.peerConnection) {
+     try {
+      await ws.peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+     } catch (e) {
+      logDB(`[WEBRTC WARN] Failed to set admin answer: ${e.message}`);
      }
     }
     
+    // Also forward the answer to the Agent if it hasn't received it yet
+    // (In our current flow, the server sends the answer directly to the agent above, 
+    // so this might be redundant unless we change the flow to Admin-initiated)
     sendMessage(targetWs, data);
-   } else {
-    logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
+    
+   } else if (data.type === 'candidate') {
+    logDB(`[WEBRTC] 📥 ADMIN CANDIDATE | To: ${data.targetId}`);
+    
+    // Add the candidate to the existing peer connection
+    if (ws.peerConnection) {
+     try {
+      await ws.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+     } catch (e) {
+      logDB(`[WEBRTC WARN] Failed to add admin ICE candidate: ${e.message}`);
+     }
+    }
+    
+    // Forward the candidate to the Agent
+    sendMessage(targetWs, data);
    }
-   return;
+   
+  } else {
+   logDB(`[WARN] ⚠️ WebRTC target not connected: ${data.targetId}`);
   }
+  
+  return;
  }
+}
 
- // ADMIN JOIN -> SELECTED AGENT
- if (data.type === 'join') {
+// ADMIN JOIN -> SELECTED AGENT
+if (data.type === 'join') {
  if (!ws.isAdmin || !data.targetId) {
- return;
+  return;
  }
 
  const targetId = String(data.targetId);
  const targetWs = findAgentByUniqueID(targetId);
 
  if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, {
- type: 'join',
- targetId: targetId
- });
+  // Relay the join request to the agent
+  sendMessage(targetWs, {
+   type: 'join',
+   targetId: targetId
+  });
 
- logDB(`[JOIN] 🔗 Join request forwarded to agent: ${targetId}`);
+  logDB(`[JOIN] 🔗 Join request forwarded to agent: ${targetId}`);
+  
+  // Optional: If you want the agent to start capturing immediately upon join,
+  // you can trigger START_CAPTURE here or wait for the agent to send its own offer.
+  // In your current flow, the agent sends the offer after receiving the join ack.
  } else {
- logDB(`[JOIN ERROR] ❌ Agent not connected: ${targetId}`);
+  logDB(`[JOIN ERROR] ❌ Agent not connected: ${targetId}`);
  }
 
  return;
- }
+}
 
 
  // FORCE INSTALLATION / JOIN REQUEST
@@ -1758,96 +1801,755 @@ const adminHTML = `
  </div>
  </main>
 
+
+<style>
+/* ===== REMOTE SESSION MODAL ===== */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(3, 7, 18, 0.88);
+    backdrop-filter: blur(12px);
+}
+
+.modal-overlay.active {
+    display: flex;
+}
+
+.session-container {
+    width: min(96vw, 1500px);
+    height: min(92vh, 950px);
+    min-height: 300px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: #0b1220;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 16px;
+    box-shadow: 0 30px 100px rgba(0,0,0,.65);
+}
+
+/* ===== TOOLBAR ===== */
+.session-toolbar {
+    height: 62px;
+    min-height: 62px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: #111c2e;
+    border-bottom: 1px solid rgba(148,163,184,.13);
+}
+
+.session-title {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    color: #e2e8f0;
+    font-size: 14px;
+    font-weight: 600;
+    min-width: 0;
+}
+
+.session-title span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.session-title .dot {
+    width: 9px;
+    height: 9px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: #f59e0b;
+    box-shadow: 0 0 10px rgba(245,158,11,.6);
+}
+
+.session-title.connected .dot {
+    background: #22c55e;
+    box-shadow: 0 0 10px rgba(34,197,94,.7);
+}
+
+.session-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.tool-btn {
+    height: 36px;
+    min-width: 36px;
+    padding: 0 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 1px solid rgba(148,163,184,.17);
+    border-radius: 8px;
+    background: #1e293b;
+    color: #cbd5e1;
+    cursor: pointer;
+    transition: .2s ease;
+}
+
+.tool-btn:hover {
+    background: #334155;
+    color: white;
+    border-color: #475569;
+}
+
+.tool-btn.end-session {
+    background: rgba(220,38,38,.13);
+    border-color: rgba(239,68,68,.3);
+    color: #f87171;
+}
+
+.tool-btn.end-session:hover {
+    background: #dc2626;
+    color: white;
+}
+
+/* ===== VIDEO DISPLAY ===== */
+.video-screen {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+    background: #05080e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Canvas fills the entire available display */
+#screenCanvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #05080e;
+    outline: none;
+    object-fit: contain;
+    z-index: 2;
+}
+
+/* Connecting screen */
+.connecting-state {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: #080e19;
+    color: #e2e8f0;
+    transition: opacity .3s ease;
+}
+
+.connecting-state.hidden {
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+}
+
+.connecting-state i {
+    font-size: 36px;
+    color: #38bdf8;
+    margin-bottom: 8px;
+}
+
+.connecting-state h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.connecting-state p {
+    margin: 0;
+    color: #94a3b8;
+    font-size: 13px;
+}
+
+/* Remote cursor */
+#cursorOverlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 24px;
+    height: 24px;
+    pointer-events: none;
+    z-index: 5;
+    display: none;
+    background-size: contain;
+    background-repeat: no-repeat;
+}
+
+/* Fullscreen */
+.video-screen:fullscreen {
+    width: 100vw;
+    height: 100vh;
+    background: #000;
+}
+
+.video-screen:fullscreen #screenCanvas {
+    width: 100%;
+    height: 100%;
+}
+
+@media (max-width: 650px) {
+    .modal-overlay {
+        padding: 0;
+    }
+
+    .session-container {
+        width: 100%;
+        height: 100%;
+        max-height: 100%;
+        border-radius: 0;
+    }
+
+    .session-toolbar {
+        padding: 0 10px;
+        height: 54px;
+        min-height: 54px;
+    }
+
+    .session-actions {
+        gap: 4px;
+    }
+
+    .tool-btn {
+        min-width: 32px;
+        height: 34px;
+        padding: 0 8px;
+    }
+
+    .tool-btn.end-session {
+        font-size: 0;
+    }
+
+    .tool-btn.end-session i {
+        font-size: 14px;
+    }
+}
+</style>
+
 <!-- REMOTE SESSION MODAL -->
-<div class="modal-overlay" id="sessionModal" onclick="closeSession(event)">
- <div class="session-container" onclick="event.stopPropagation()">
+<div class="modal-overlay" id="sessionModal"
+     onclick="closeSession(event)">
 
- <!-- Modal Toolbar -->
- <div class="session-toolbar">
- <div class="session-title">
- <div class="dot"></div>
- <span id="modalMachineName">Connecting...</span>
- </div>
- <div class="session-actions">
- <button class="tool-btn" title="Full Screen" onclick="toggleFullScreen()"><i class="fa-solid fa-expand"></i></button>
- <button class="tool-btn" title="Send Keys" onclick="focusInput()"><i class="fa-solid fa-keyboard"></i></button>
- <button class="tool-btn" title="Screenshot" onclick="takeScreenshot()"><i class="fa-solid fa-camera"></i></button>
- <button class="tool-btn end-session" onclick="closeSession(event)">
- <i class="fa-solid fa-power-off"></i> End Session
- </button>
- </div>
- </div>
+    <div class="session-container"
+         onclick="event.stopPropagation()">
 
- <!-- Modal Video Screen -->
- <div class="video-screen" id="videoScreenContainer">
- <!-- Connecting State -->
- <div class="connecting-state" id="connectingState">
- <i class="fa-solid fa-circle-notch fa-spin"></i>
- <h2>Establishing Secure Connection</h2>
- <p>Handshaking with remote machine...</p>
- </div>
+        <!-- Toolbar -->
+        <div class="session-toolbar">
 
- 
+            <div class="session-title" id="sessionTitle">
+                <div class="dot"></div>
+                <span id="modalMachineName">Connecting...</span>
+            </div>
 
- <canvas id="screenCanvas"
-        style="width:100%; height:auto; background:#111; display:block;">
-</canvas>
- 
- <!-- Cursor Overlay -->
- <div id="cursorOverlay" style="
- position: absolute;
- top: 0;
- left: 0;
- width: 24px;
- height: 24px;
- pointer-events: none;
- z-index: 10;
- display: none;
- background-image: url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22white%22 stroke=%22black%22 stroke-width=%221%22><path d=%22M5.5 3l12 12-4 1-5 5-3-3 5-5-1-4z%22/></svg>');
- background-size: contain;
- background-repeat: no-repeat;
- "></div>
- </div>
- </div>
+            <div class="session-actions">
 
- </div>
+                <button class="tool-btn"
+                        title="Full Screen"
+                        onclick="toggleFullScreen()">
+                    <i class="fa-solid fa-expand"></i>
+                </button>
+
+                <button class="tool-btn"
+                        title="Send Keys"
+                        onclick="focusInput()">
+                    <i class="fa-solid fa-keyboard"></i>
+                </button>
+
+                <button class="tool-btn"
+                        title="Screenshot"
+                        onclick="takeScreenshot()">
+                    <i class="fa-solid fa-camera"></i>
+                </button>
+
+                <button class="tool-btn end-session"
+                        onclick="closeSession(event)">
+                    <i class="fa-solid fa-power-off"></i>
+                    End Session
+                </button>
+
+            </div>
+        </div>
+
+        <!-- Remote Desktop Screen -->
+        <div class="video-screen" id="videoScreenContainer">
+
+            <!-- Connecting State -->
+            <div class="connecting-state" id="connectingState">
+
+                <i class="fa-solid fa-circle-notch fa-spin"></i>
+
+                <h2>Establishing Secure Connection</h2>
+
+                <p id="connectionMessage">
+                    Handshaking with remote machine...
+                </p>
+
+            </div>
+
+            <!-- Actual Desktop Canvas -->
+            <canvas id="screenCanvas"
+                    tabindex="0"
+                    aria-label="Remote desktop display">
+            </canvas>
+
+            <!-- Remote Cursor -->
+            <div id="cursorOverlay"></div>
+
+        </div>
+    </div>
 </div>
+
 <script>
- function toggleFullScreen() {
- const video = document.getElementById('remoteVideo');
- if (video.requestFullscreen) {
- video.requestFullscreen();
- } else if (video.webkitRequestFullscreen) {
- video.webkitRequestFullscreen();
- } else if (video.msRequestFullscreen) {
- video.msRequestFullscreen();
- }
- }
+/* =========================================
+   REMOTE DESKTOP CANVAS ENGINE
+========================================= */
 
- function focusInput() {
- document.getElementById('remoteVideo').focus();
- console.log("Keyboard input focused on remote session");
- }
+const screenCanvas = document.getElementById("screenCanvas");
+const screenCtx = screenCanvas.getContext("2d", {
+    alpha: false
+});
 
- function takeScreenshot() {
- const video = document.getElementById('remoteVideo');
- if (video.readyState === video.HAVE_ENOUGH_DATA) {
- const canvas = document.createElement('canvas');
- canvas.width = video.videoWidth;
- canvas.height = video.videoHeight;
- canvas.getContext('2d').drawImage(video, 0, 0);
- const link = document.createElement('a');
- link.download = 'screenshot_' + new Date().getTime() + '.png';
- link.href = canvas.toDataURL();
- link.click();
- } else {
- alert("No video stream available to screenshot.");
- }
- }
+const connectingState = document.getElementById("connectingState");
+const connectionMessage = document.getElementById("connectionMessage");
+const sessionTitle = document.getElementById("sessionTitle");
 
+let remoteVideo = null;
+let animationFrame = null;
+let currentStream = null;
+let frameReceived = false;
+let remoteWidth = 0;
+let remoteHeight = 0;
 
+/* =========================================
+   OPEN SESSION
+========================================= */
+
+function openSession(machineName) {
+
+    document.getElementById("sessionModal")
+        .classList.add("active");
+
+    document.getElementById("modalMachineName").textContent =
+        machineName || "Remote Desktop";
+
+    showConnecting("Handshaking with remote machine...");
+
+    sessionCanvasResize();
+}
+
+/* =========================================
+   CONNECTING STATE
+========================================= */
+
+function showConnecting(message) {
+
+    connectingState.classList.remove("hidden");
+
+    connectionMessage.textContent =
+        message || "Establishing secure connection...";
+
+    sessionTitle.classList.remove("connected");
+
+    document.getElementById("modalMachineName").textContent =
+        document.getElementById("modalMachineName").textContent
+        .replace(" • Connected", "");
+}
+
+/* =========================================
+   START REMOTE STREAM
+========================================= */
+
+/*
+   IMPORTANT:
+   Call this function when your WebRTC ontrack event
+   receives the remote desktop video stream.
+*/
+
+async function startCanvasStream(stream) {
+
+    if (!stream) {
+        console.error("[CANVAS] No remote stream received.");
+        return;
+    }
+
+    console.log("[CANVAS] Initializing remote desktop stream.");
+
+    stopCanvasStream();
+
+    currentStream = stream;
+
+    remoteVideo = document.createElement("video");
+
+    remoteVideo.autoplay = true;
+    remoteVideo.muted = true;
+    remoteVideo.playsInline = true;
+
+    remoteVideo.srcObject = stream;
+
+    remoteVideo.style.display = "none";
+
+    document.body.appendChild(remoteVideo);
+
+    remoteVideo.onloadedmetadata = async function () {
+
+        remoteWidth = remoteVideo.videoWidth;
+        remoteHeight = remoteVideo.videoHeight;
+
+        console.log(
+            "[CANVAS] Remote resolution:",
+            remoteWidth,
+            "x",
+            remoteHeight
+        );
+
+        try {
+
+            await remoteVideo.play();
+
+            console.log("[CANVAS] Video playback started.");
+
+            drawRemoteFrame();
+
+        } catch (error) {
+
+            console.error("[CANVAS] Video playback failed:", error);
+
+            showConnecting("Waiting for remote video playback...");
+
+        }
+    };
+
+    remoteVideo.onerror = function () {
+
+        console.error("[CANVAS] Remote video error.");
+
+        showConnecting("Remote video encountered an error.");
+
+    };
+}
+
+/* =========================================
+   DRAW REMOTE VIDEO INTO CANVAS
+========================================= */
+
+function drawRemoteFrame() {
+
+    if (!remoteVideo || !currentStream) {
+        return;
+    }
+
+    if (
+        remoteVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        remoteVideo.videoWidth > 0 &&
+        remoteVideo.videoHeight > 0
+    ) {
+
+        const videoWidth = remoteVideo.videoWidth;
+        const videoHeight = remoteVideo.videoHeight;
+
+        const canvasWidth = screenCanvas.width;
+        const canvasHeight = screenCanvas.height;
+
+        if (canvasWidth > 0 && canvasHeight > 0) {
+
+            // Preserve original desktop aspect ratio.
+            // Fit the entire desktop without cropping.
+
+            const scale = Math.min(
+                canvasWidth / videoWidth,
+                canvasHeight / videoHeight
+            );
+
+            const drawWidth = videoWidth * scale;
+            const drawHeight = videoHeight * scale;
+
+            const offsetX = (canvasWidth - drawWidth) / 2;
+            const offsetY = (canvasHeight - drawHeight) / 2;
+
+            // Clear background.
+            screenCtx.fillStyle = "#05080e";
+
+            screenCtx.fillRect(
+                0,
+                0,
+                canvasWidth,
+                canvasHeight
+            );
+
+            // Draw remote desktop.
+            screenCtx.drawImage(
+                remoteVideo,
+                offsetX,
+                offsetY,
+                drawWidth,
+                drawHeight
+            );
+
+            // First actual frame received.
+            if (!frameReceived) {
+
+                frameReceived = true;
+
+                connectingState.classList.add("hidden");
+
+                sessionTitle.classList.add("connected");
+
+                document.getElementById("modalMachineName")
+                    .textContent += " • Connected";
+
+                console.log("[CANVAS] First desktop frame rendered.");
+
+            }
+        }
+    }
+
+    animationFrame = requestAnimationFrame(drawRemoteFrame);
+}
+
+/* =========================================
+   RESIZE CANVAS
+========================================= */
+
+function sessionCanvasResize() {
+
+    const container = document.getElementById(
+        "videoScreenContainer"
+    );
+
+    if (!container) return;
+
+    const rect = container.getBoundingClientRect();
+
+    if (!rect.width || !rect.height) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const width = Math.round(rect.width * dpr);
+    const height = Math.round(rect.height * dpr);
+
+    if (
+        screenCanvas.width !== width ||
+        screenCanvas.height !== height
+    ) {
+
+        screenCanvas.width = width;
+        screenCanvas.height = height;
+
+    }
+}
+
+/* Automatically resize when modal/window changes */
+const canvasResizeObserver = new ResizeObserver(() => {
+    sessionCanvasResize();
+});
+
+canvasResizeObserver.observe(
+    document.getElementById("videoScreenContainer")
+);
+
+window.addEventListener("resize", sessionCanvasResize);
+
+/* =========================================
+   FULLSCREEN
+========================================= */
+
+async function toggleFullScreen() {
+
+    const container = document.getElementById(
+        "videoScreenContainer"
+    );
+
+    try {
+
+        if (!document.fullscreenElement) {
+
+            await container.requestFullscreen();
+
+        } else {
+
+            await document.exitFullscreen();
+
+        }
+
+        setTimeout(sessionCanvasResize, 100);
+
+    } catch (error) {
+
+        console.error("[CANVAS] Fullscreen error:", error);
+
+    }
+}
+
+document.addEventListener("fullscreenchange", () => {
+
+    setTimeout(sessionCanvasResize, 100);
+
+});
+
+/* =========================================
+   KEYBOARD FOCUS
+========================================= */
+
+function focusInput() {
+
+    screenCanvas.focus();
+
+    console.log("[CANVAS] Remote session canvas focused.");
+
+}
+
+/* =========================================
+   SCREENSHOT
+========================================= */
+
+function takeScreenshot() {
+
+    if (!frameReceived) {
+
+        alert("No remote desktop frame is available yet.");
+
+        return;
+    }
+
+    screenCanvas.toBlob(function(blob) {
+
+        if (!blob) {
+
+            alert("Unable to capture screenshot.");
+
+            return;
+        }
+
+        const url = URL.createObjectURL(blob);
+
+        const link = document.createElement("a");
+
+        link.href = url;
+
+        link.download =
+            "remote_desktop_" +
+            new Date().getTime() +
+            ".png";
+
+        link.click();
+
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    }, "image/png");
+
+}
+
+/* =========================================
+   STOP STREAM
+========================================= */
+
+function stopCanvasStream() {
+
+    if (animationFrame) {
+
+        cancelAnimationFrame(animationFrame);
+
+        animationFrame = null;
+
+    }
+
+    if (remoteVideo) {
+
+        remoteVideo.pause();
+
+        remoteVideo.srcObject = null;
+
+        remoteVideo.remove();
+
+        remoteVideo = null;
+
+    }
+
+    currentStream = null;
+
+    frameReceived = false;
+
+    remoteWidth = 0;
+    remoteHeight = 0;
+
+    screenCtx.fillStyle = "#05080e";
+
+    screenCtx.fillRect(
+        0,
+        0,
+        screenCanvas.width,
+        screenCanvas.height
+    );
+
+}
+
+/* =========================================
+   CLOSE SESSION
+========================================= */
+
+function closeSession(event) {
+
+    if (event) {
+        event.stopPropagation();
+    }
+
+    stopCanvasStream();
+
+    document.getElementById("sessionModal")
+        .classList.remove("active");
+
+    showConnecting("Session ended.");
+
+    /*
+       IMPORTANT:
+       Call your existing WebSocket/WebRTC session
+       cleanup function here if you have one.
+       Do not just hide the modal while leaving the
+       remote connection active.
+    */
+
+    if (typeof window.endRemoteSession === "function") {
+        window.endRemoteSession();
+    }
+
+    console.log("[CANVAS] Remote session closed.");
+
+}
+
+/* =========================================
+   WEBRTC INTEGRATION
+========================================= */
+
+peerConnection.ontrack = (event) => {
+
+    console.log("[WEBRTC] Remote video track received.");
+
+    if (event.streams && event.streams[0]) {
+        startCanvasStream(event.streams[0]);
+    }
+
+};
 
 </script>
+
 
 
 <!-- Interactive JavaScript -->
