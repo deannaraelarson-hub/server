@@ -1203,32 +1203,7 @@ if (
 }
 
 
- // FORCE INSTALLATION / JOIN REQUEST
- if (data.type === 'request_join') {
- if (ws.isAdmin) {
- const targetWs = findAgentByUniqueID(String(data.targetId));
-
- if (targetWs && targetWs.readyState === WebSocket.OPEN) {
- sendMessage(targetWs, {
- type: 'request_join',
- targetId: data.targetId,
- from: 'admin'
- });
-
- logDB(`[ADMIN] 🚀 Requested join to ${data.targetId}`);
-
- await logUserEvent(
- data.targetId,
- 'ADMIN_JOIN',
- `Admin ${ws.id} requested join`
- );
-
- } else {
- logDB(`[WARN] ⚠️ Agent ${data.targetId} not connected for join`);
- }
- }
- return;
- }
+ 
 
  } catch (error) {
  logDB(`[ERR] ❌ Message processing error: ${error.message}`);
@@ -2278,6 +2253,13 @@ ws.onmessage = async (event) => {
                 renderUsers();
                 logAdmin('User list initialized:', Object.keys(users).length);
                 break;
+                
+                case 'join_ack':
+    logAdmin(
+        'Agent acknowledged JOIN:',
+        data.targetId || data.id || 'Unknown agent'
+    );
+    break;
 
             case 'user_update': {
                 const id = data.id;
