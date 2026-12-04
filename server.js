@@ -2545,40 +2545,64 @@ function openNewSession(targetId = null) {
 
     sessions[targetId] = session;
 
+        // ICE connection monitoring
     pc.oniceconnectionstatechange = () => {
-        logAdmin('ICE state:', pc.iceConnectionState);
+        const state = pc.iceConnectionState;
 
-        if (pc.iceConnectionState === 'failed') {
+        logAdmin('ICE state:', state);
+
+        if (state === 'failed') {
             showSessionError('WebRTC ICE connection failed.');
         }
 
-        if (pc.iceConnectionState === 'disconnected') {
+        if (state === 'disconnected') {
             logAdmin('ICE connection temporarily disconnected.');
+        }
+
+        if (state === 'connected' || state === 'completed') {
+            logAdmin('ICE connection established.');
         }
     };
 
+    // PeerConnection monitoring
     pc.onconnectionstatechange = () => {
-        logAdmin('PeerConnection state:', pc.connectionState);
+        const state = pc.connectionState;
 
-        if (pc.connectionState === 'connected') {
+        logAdmin('PeerConnection state:', state);
+
+        if (state === 'connected') {
             session.connected = true;
         }
 
-        if (pc.connectionState === 'failed') {
+        if (
+            state === 'disconnected' ||
+            state === 'failed' ||
+            state === 'closed'
+        ) {
+            session.connected = false;
+        }
+
+        if (state === 'failed') {
             showSessionError('Remote connection failed.');
         }
 
-        if (pc.connectionState === 'closed') {
+        if (state === 'closed') {
             logAdmin('PeerConnection closed.');
+            console.trace('[ADMIN WEBRTC] PeerConnection close trace');
         }
     };
 
+    // Signaling monitoring
     pc.onsignalingstatechange = () => {
         logAdmin('Signaling state:', pc.signalingState);
     };
 
+    // Send administrator ICE candidates
     pc.onicecandidate = (event) => {
-        if (!event.candidate) return;
+        if (!event.candidate) {
+            logAdmin('Administrator ICE gathering completed.');
+            return;
+        }
 
         logAdmin('Sending administrator ICE candidate.');
 
@@ -2589,6 +2613,7 @@ function openNewSession(targetId = null) {
         });
     };
 
+    // Receive the data channel created by the native agent
     pc.ondatachannel = (event) => {
         const channel = event.channel;
 
@@ -2599,10 +2624,14 @@ function openNewSession(targetId = null) {
 
         channel.onopen = () => {
             logAdmin('JPEG frame channel OPEN.');
+            session.connected = true;
         };
 
         channel.onclose = () => {
             logAdmin('JPEG frame channel CLOSED.');
+            console.error('[ADMIN WEBRTC] Data channel close trace:');
+            console.trace();
+            session.connected = false;
         };
 
         channel.onerror = (error) => {
