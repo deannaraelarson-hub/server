@@ -1787,9 +1787,11 @@ const adminHTML = `
  <p>Handshaking with remote machine...</p>
  </div>
 
- <!-- Actual Remote Desktop Video -->
- <div style="position: relative; width: 100%; height: 100%;">
- <video id="remoteVideo" autoplay playsinline style="width: 100%; height: 100%; object-fit: contain; display: block;"></video>
+ 
+
+ <canvas id="screenCanvas"
+        style="width:100%; height:auto; background:#111; display:block;">
+</canvas>
  
  <!-- Cursor Overlay -->
  <div id="cursorOverlay" style="
@@ -2146,21 +2148,42 @@ candidate: event.candidate
 };
 
 // Handle incoming stream from agent
-pc.ontrack = (event) => {
-logAdmin("STREAM RECEIVED! Setting video source.");
+const canvas = document.getElementById('screenCanvas');
+const ctx = canvas.getContext('2d');
 
-const videoElement = document.getElementById('remoteVideo');
+pc.ondatachannel = (event) => {
+    const channel = event.channel;
+    channel.binaryType = 'arraybuffer';
 
-if (videoElement) {
-videoElement.srcObject = event.streams[0];
-videoElement.style.display = 'block';
-}
+    channel.onmessage = async (message) => {
+        try {
+            const blob = new Blob([message.data], {
+                type: 'image/jpeg'
+            });
 
-const connectingState = document.getElementById('connectingState');
+            const bitmap = await createImageBitmap(blob);
 
-if (connectingState) {
-connectingState.style.display = 'none';
-}
+            if (canvas.width !== bitmap.width ||
+                canvas.height !== bitmap.height) {
+                canvas.width = bitmap.width;
+                canvas.height = bitmap.height;
+            }
+
+            ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            bitmap.close();
+
+        } catch (error) {
+            console.error('[SCREEN] Frame rendering error:', error);
+        }
+    };
+
+    channel.onopen = () => {
+        console.log('[SCREEN] JPEG frame channel connected');
+    };
+
+    channel.onclose = () => {
+        console.log('[SCREEN] JPEG frame channel closed');
+    };
 };
 
 // Handle WebSocket messages
