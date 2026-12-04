@@ -1934,163 +1934,246 @@ const adminHTML = `
 <!-- Interactive JavaScript -->
 
 <script>
- const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
- const host = window.location.host;
- const wsUrl = protocol + '//' + host + '/';
 
+/* ==========================================
+   ADMIN REMOTE DESKTOP CONTROLLER
+   Corrected WebSocket + WebRTC + Canvas
+========================================== */
+
+const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+const wsUrl = protocol + '//' + window.location.host + '/';
 
 const ws = new WebSocket(wsUrl);
+
 let users = {};
 let sessions = {};
-const remoteVideo = document.getElementById('remoteVideo');
-const cursorOverlay = document.getElementById('cursorOverlay');
 
-// --- HELPER FOR DETAILED LOGGING ---
-function logAdmin(msg) {
-console.log('[ADMIN DEBUG]', msg);
+const cursorOverlay = document.getElementById('cursorOverlay');
+const screenCanvas = document.getElementById('screenCanvas');
+const connectingState = document.getElementById('connectingState');
+const sessionTitle = document.querySelector('.session-title');
+
+let activeTargetId = null;
+let frameReceived = false;
+
+// ==========================================
+// LOGGING
+// ==========================================
+
+function logAdmin(message, details = '') {
+    console.log('[ADMIN DEBUG]', message, details);
 }
+
+function sendAdminMessage(payload) {
+    if (ws.readyState !== WebSocket.OPEN) {
+        logAdmin('WebSocket is not open. Message not sent:', payload.type);
+        return false;
+    }
+
+    ws.send(JSON.stringify(payload));
+    return true;
+}
+
+// ==========================================
+// WEBSOCKET CONNECTION
+// ==========================================
 
 ws.onopen = () => {
-logAdmin("Admin connected to C2");
-ws.send(JSON.stringify({ type: 'register_admin' }));
+    logAdmin('WebSocket connected.');
+
+    // Register only once, after connection opens.
+    sendAdminMessage({
+        type: 'register_admin'
+    });
 };
 
-ws.onmessage = (event) => {
-try {
-const data = JSON.parse(event.data);
-
-if (data.type === 'registered') {
-ws.isAdmin = true;
-logAdmin("Admin registered successfully");
-}
-else if (data.type === 'init_users') {
-users = {};
-data.users.forEach(user => {
-users[user.id] = {
-status: user.status === 'Online' ? 'Online' : 'Offline',
-info: { os: user.os, user: user.user },
-lastSeen: user.last_seen * 1000,
-sessionActive: false,
-serialNumber: user.serial_number,
-ip: user.ip,
-fingerprint: user.fingerprint
+ws.onerror = (error) => {
+    console.error('[ADMIN WS] Connection error:', error);
 };
-});
-renderUsers();
-logAdmin("User list initialized");
-}
-else if (data.type === 'user_update') {
-if (!users[data.id]) {
-users[data.id] = {
-status: 'Online',
-info: data.info,
-lastSeen: data.lastSeen,
-sessionActive: false,
-serialNumber: data.info.serialNumber || 'N/A',
-ip: data.info.ip || 'Unknown',
-fingerprint: data.info.fingerprint || 'N/A'
+
+ws.onclose = (event) => {
+    logAdmin('WebSocket connection closed.', {
+        code: event.code,
+        reason: event.reason
+    });
 };
-} else {
-users[data.id].status = 'Online';
-users[data.id].info = data.info;
-users[data.id].lastSeen = data.lastSeen;
-users[data.id].sessionActive = false;
-}
-renderUsers();
-}
-else if (data.type === 'heartbeat') {
-if (users[data.id]) {
-users[data.id].lastSeen = data.lastSeen;
-}
-renderUsers();
-}
-else if (data.type === 'refresh_users') {
-ws.send(JSON.stringify({ type: 'register_admin' }));
-}
 
-// --- WEBRTC SIGNALING WITH DETAILED LOGS ---
+// ==========================================
+// SINGLE PERMANENT MESSAGE HANDLER
+// ==========================================
 
-// 1. Receive Offer from Agent (via Server)
-else if (data.type === 'offer') {
-logAdmin("Received OFFER from Agent: " + data.targetId);
+ws.onmessage = async (event) => {
 
-if (sessions[data.targetId]) {
-const pc = sessions[data.targetId].pc;
+    let data;
 
-logAdmin("Setting Remote Description...");
+    try {
+        data = JSON.parse(event.data);
+    } catch (error) {
+        console.error('[ADMIN WS] Invalid JSON:', error);
+        return;
+    }
 
-pc.setRemoteDescription(new RTCSessionDescription(data.offer))
-.then(() => {
-logAdmin("Remote Description Set");
-return pc.createAnswer();
-})
-.then(localAnswer => {
-logAdmin("Created Answer");
-return pc.setLocalDescription(localAnswer);
-})
-.then(() => {
-logAdmin("Sending ANSWER to Agent...");
+    logAdmin('Received message:', data.type);
 
-ws.send(JSON.stringify({
-type: 'answer',
-targetId: data.targetId,
-answer: pc.localDescription
-}));
-})
-.catch(err => {
-logAdmin("Error creating/sending answer: " + err.message);
-console.error("[WEBRTC] Error creating answer:", err);
-});
+    try {
 
-} else {
-logAdmin("No active session found for target: " + data.targetId);
-}
-}
+        switch (data.type) {
 
-// 2. Receive ICE Candidates from Agent
-else if (data.type === 'candidate') {
-logAdmin("Received ICE Candidate from Agent: " + data.targetId);
+            // -------------------------------
+            // ADMIN REGISTRATION
+            // -------------------------------
 
-if (sessions[data.targetId]) {
-const pc = sessions[data.targetId].pc;
+            case 'registered':
 
-if (pc && data.candidate) {
-pc.addIceCandidate(new RTCIceCandidate(data.candidate))
-.then(() => {
-logAdmin("ICE Candidate Added Successfully");
-})
-.catch(err => {
-logAdmin("Error adding ICE candidate: " + err.message);
-console.error("[WEBRTC] Error adding ICE candidate:", err);
-});
-}
-}
-}
+                ws.isAdmin = true;
 
-// 3. Receive ICE Candidates from Admin (if sent separately)
-else if (data.type === 'candidate_from_admin') {
-logAdmin("Received ICE Candidate from Admin: " + data.id);
+                logAdmin('Administrator registered successfully.');
 
-if (sessions[data.id]) {
-const pc = sessions[data.id].pc;
+                break;
 
-if (pc && data.candidate) {
-pc.addIceCandidate(new RTCIceCandidate(data.candidate))
-.then(() => {
-logAdmin("Admin ICE Candidate Added Successfully");
-})
-.catch(err => {
-logAdmin("Error adding admin ICE candidate: " + err.message);
-console.error("[WEBRTC] Admin ICE error:", err);
-});
-}
-}
-}
+            // -------------------------------
+            // INITIAL USER LIST
+            // -------------------------------
 
-} catch (err) {
-logAdmin("Error parsing message: " + err.message);
-console.error("[WS] Error parsing message:", err);
-}
+            case 'init_users':
+
+                users = {};
+
+                (data.users || []).forEach(user => {
+
+                    users[user.id] = {
+                        status: user.status === 'Online' ? 'Online' : 'Offline',
+
+                        info: {
+                            os: user.os,
+                            user: user.user
+                        },
+
+                        lastSeen: user.last_seen
+                            ? user.last_seen * 1000
+                            : null,
+
+                        sessionActive: false,
+
+                        serialNumber: user.serial_number || 'N/A',
+
+                        ip: user.ip || 'Unknown',
+
+                        fingerprint: user.fingerprint || 'N/A'
+                    };
+
+                });
+
+                renderUsers();
+
+                logAdmin('User list initialized:', Object.keys(users).length);
+
+                break;
+
+            // -------------------------------
+            // USER UPDATE
+            // -------------------------------
+
+            case 'user_update': {
+
+                const id = data.id;
+
+                if (!id) break;
+
+                if (!users[id]) {
+                    users[id] = {
+                        sessionActive: false,
+                        serialNumber: 'N/A',
+                        ip: 'Unknown',
+                        fingerprint: 'N/A'
+                    };
+                }
+
+                users[id].status = 'Online';
+                users[id].info = data.info || {};
+                users[id].lastSeen = data.lastSeen || Date.now();
+
+                users[id].serialNumber =
+                    data.info?.serialNumber || users[id].serialNumber;
+
+                users[id].ip =
+                    data.info?.ip || users[id].ip;
+
+                users[id].fingerprint =
+                    data.info?.fingerprint || users[id].fingerprint;
+
+                renderUsers();
+
+                break;
+            }
+
+            // -------------------------------
+            // HEARTBEAT
+            // -------------------------------
+
+            case 'heartbeat':
+
+                if (users[data.id]) {
+
+                    users[data.id].lastSeen =
+                        data.lastSeen || Date.now();
+
+                    users[data.id].status = 'Online';
+
+                    renderUsers();
+                }
+
+                break;
+
+            // -------------------------------
+            // REFRESH USERS
+            // -------------------------------
+
+            case 'refresh_users':
+
+                sendAdminMessage({
+                    type: 'register_admin'
+                });
+
+                break;
+
+            // -------------------------------
+            // WEBRTC OFFER
+            // -------------------------------
+
+            case 'offer':
+
+                await handleRemoteOffer(data);
+
+                break;
+
+            // -------------------------------
+            // WEBRTC ICE CANDIDATE
+            // -------------------------------
+
+            case 'candidate':
+            case 'candidate_from_agent':
+
+                await handleRemoteCandidate(data);
+
+                break;
+
+            // -------------------------------
+            // OTHER MESSAGES
+            // -------------------------------
+
+            default:
+
+                logAdmin('Unhandled server message:', data.type);
+
+                break;
+        }
+
+    } catch (error) {
+
+        console.error('[ADMIN] Message handling error:', error);
+
+    }
 };
 
 // ==========================================
@@ -2098,237 +2181,586 @@ console.error("[WS] Error parsing message:", err);
 // ==========================================
 
 function renderUsers() {
-const tableBody = document.getElementById('table-body');
 
-if (!tableBody) {
-console.error('Table body element #table-body not found.');
-return;
-}
+    const tableBody = document.getElementById('table-body');
 
-tableBody.innerHTML = '';
+    if (!tableBody) {
+        console.error('[ADMIN] #table-body not found.');
+        return;
+    }
 
-let onlineCount = 0;
-let offlineCount = 0;
+    tableBody.innerHTML = '';
 
-const userEntries = Object.entries(users || {});
+    const entries = Object.entries(users);
 
-// Calculate user statistics
-userEntries.forEach(([id, user]) => {
-if (user.status === 'Online') {
-onlineCount++;
-} else {
-offlineCount++;
-}
-});
+    let onlineCount = 0;
+    let offlineCount = 0;
+    let activeCount = 0;
 
-// Update dashboard statistics
-document.getElementById('totalUsers').textContent = userEntries.length;
-document.getElementById('onlineUsers').textContent = onlineCount;
-document.getElementById('offlineUsers').textContent = offlineCount;
+    entries.forEach(([id, user]) => {
 
-document.getElementById('activeSessions').textContent =
-userEntries.filter(([id, user]) => user.sessionActive).length;
+        if (user.status === 'Online') {
+            onlineCount++;
+        } else {
+            offlineCount++;
+        }
 
-// Render user table
-userEntries.forEach(([id, user]) => {
-const row = document.createElement('div');
-row.className = 'table-row';
+        if (user.sessionActive) {
+            activeCount++;
+        }
 
-row.onclick = () => openNewSession(id);
+    });
 
-const lastSeenTime = user.lastSeen
-? new Date(user.lastSeen).toLocaleString()
-: 'Never';
+    const setText = (id, value) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value;
+    };
 
-const os = user.info?.os || 'Unknown OS';
-const username = user.info?.user || 'Unknown User';
-const fingerprint = user.fingerprint || 'N/A';
-const status = user.status || 'Offline';
+    setText('totalUsers', entries.length);
+    setText('onlineUsers', onlineCount);
+    setText('offlineUsers', offlineCount);
+    setText('activeSessions', activeCount);
 
-// Build the row HTML
-row.innerHTML =
-'<div class="custom-checkbox"></div>' +
+    entries.forEach(([id, user]) => {
 
-'<div class="machine-info">' +
-'<div class="name">' +
-'<i class="fa-solid fa-desktop"></i>' +
-'<span></span>' +
-'</div>' +
-'<div class="company"></div>' +
-'</div>' +
+        const row = document.createElement('div');
 
-'<div class="fingerprint" style="font-size: 0.8rem; color: var(--text-muted); word-break: break-all;"></div>' +
+        row.className = 'table-row';
 
-'<div class="username" style="font-size: 0.85rem;"></div>' +
+        row.onclick = () => openNewSession(id);
 
-'<div class="last-seen" style="font-size: 0.85rem;"></div>' +
+        const lastSeenTime = user.lastSeen
+            ? new Date(user.lastSeen).toLocaleString()
+            : 'Never';
 
-'<div class="status">' +
-'<div class="status-dot"></div>' +
-'<span></span>' +
-'</div>';
+        const os = user.info?.os || 'Unknown OS';
+        const username = user.info?.user || 'Unknown User';
 
-// Insert dynamic values safely
-row.querySelector('.name span').textContent = id;
-row.querySelector('.company').textContent = os + ' | ' + username;
-row.querySelector('.fingerprint').textContent = fingerprint;
-row.querySelector('.username').textContent = username;
-row.querySelector('.last-seen').textContent = lastSeenTime;
+        const fingerprint = user.fingerprint || 'N/A';
+        const status = user.status || 'Offline';
 
-row.querySelector('.status-dot').classList.add(status.toLowerCase());
-row.querySelector('.status span').textContent = status;
+        row.innerHTML = `
+            <div class="custom-checkbox"></div>
 
-tableBody.appendChild(row);
-});
+            <div class="machine-info">
+                <div class="name">
+                    <i class="fa-solid fa-desktop"></i>
+                    <span></span>
+                </div>
+                <div class="company"></div>
+            </div>
+
+            <div class="fingerprint"
+                 style="font-size:.8rem;color:var(--text-muted);word-break:break-all;">
+            </div>
+
+            <div class="username" style="font-size:.85rem;"></div>
+
+            <div class="last-seen" style="font-size:.85rem;"></div>
+
+            <div class="status">
+                <div class="status-dot"></div>
+                <span></span>
+            </div>
+        `;
+
+        row.querySelector('.name span').textContent = id;
+
+        row.querySelector('.company').textContent =
+            os + ' | ' + username;
+
+        row.querySelector('.fingerprint').textContent = fingerprint;
+
+        row.querySelector('.username').textContent = username;
+
+        row.querySelector('.last-seen').textContent = lastSeenTime;
+
+        row.querySelector('.status-dot').classList.add(
+            status.toLowerCase()
+        );
+
+        row.querySelector('.status span').textContent = status;
+
+        tableBody.appendChild(row);
+
+    });
 }
 
 // ==========================================
-// OPEN NEW REMOTE SESSION
+// OPEN REMOTE SESSION
 // ==========================================
 
 function openNewSession(targetId = null) {
-const modal = document.getElementById('sessionModal');
 
-modal.classList.add('active');
+    if (!targetId) return;
 
-if (targetId) {
-logAdmin("Starting session for " + targetId);
+    if (ws.readyState !== WebSocket.OPEN) {
+        alert('Administrator connection is not ready.');
+        return;
+    }
 
-// Send join request to the selected agent
-ws.send(JSON.stringify({
-type: 'join',
-targetId: targetId
-}));
+    // Prevent duplicate sessions for the same machine.
+    if (sessions[targetId]) {
+        logAdmin('Session already exists:', targetId);
+        return;
+    }
 
-logAdmin("Sent JOIN request to server");
+    activeTargetId = targetId;
+    frameReceived = false;
 
-// Initialize WebRTC
-const pc = new RTCPeerConnection({
-iceServers: [
-{ urls: 'stun:stun.l.google.com:19302' },
-{ urls: 'stun:stun1.l.google.com:19302' }
-]
-});
+    const modal = document.getElementById('sessionModal');
 
-sessions[targetId] = {
-pc: pc,
-adminWs: ws
-};
+    modal.classList.add('active');
 
-// Listen for ICE candidates from admin
-pc.onicecandidate = (event) => {
-if (event.candidate) {
-logAdmin("Sending ICE Candidate...");
+    const machineName = document.getElementById('modalMachineName');
 
-ws.send(JSON.stringify({
-type: 'candidate',
-targetId: targetId,
-candidate: event.candidate
-}));
+    if (machineName) {
+        machineName.textContent = 'Connecting to ' + targetId;
+    }
+
+    if (sessionTitle) {
+        sessionTitle.classList.remove('connected');
+    }
+
+    if (connectingState) {
+        connectingState.style.display = 'flex';
+    }
+
+    if (screenCanvas) {
+
+        const ctx = screenCanvas.getContext('2d');
+
+        ctx.fillStyle = '#05080e';
+
+        ctx.fillRect(
+            0,
+            0,
+            screenCanvas.width,
+            screenCanvas.height
+        );
+    }
+
+    logAdmin('Creating PeerConnection:', targetId);
+
+    // CREATE PEER CONNECTION BEFORE SENDING JOIN.
+    const pc = new RTCPeerConnection({
+
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+
+    });
+
+    sessions[targetId] = {
+
+        pc: pc,
+
+        adminWs: ws,
+
+        candidates: [],
+
+        channel: null,
+
+        connected: false,
+
+        frameCount: 0
+
+    };
+
+    // -------------------------------
+    // ICE CONNECTION STATE
+    // -------------------------------
+
+    pc.oniceconnectionstatechange = () => {
+
+        logAdmin('ICE state:', pc.iceConnectionState);
+
+        if (pc.iceConnectionState === 'failed') {
+            showSessionError('WebRTC ICE connection failed.');
+        }
+
+        if (pc.iceConnectionState === 'disconnected') {
+            logAdmin('ICE connection temporarily disconnected.');
+        }
+
+    };
+
+    pc.onconnectionstatechange = () => {
+
+        logAdmin('PeerConnection state:', pc.connectionState);
+
+        if (pc.connectionState === 'connected') {
+
+            sessions[targetId].connected = true;
+
+        }
+
+        if (pc.connectionState === 'failed') {
+
+            showSessionError('Remote connection failed.');
+
+        }
+
+        if (pc.connectionState === 'closed') {
+
+            logAdmin('PeerConnection closed.');
+
+        }
+
+    };
+
+    pc.onsignalingstatechange = () => {
+
+        logAdmin('Signaling state:', pc.signalingState);
+
+    };
+
+    // -------------------------------
+    // ADMIN ICE CANDIDATES
+    // -------------------------------
+
+    pc.onicecandidate = (event) => {
+
+        if (!event.candidate) return;
+
+        logAdmin('Sending administrator ICE candidate.');
+
+        sendAdminMessage({
+
+            type: 'candidate',
+
+            targetId: targetId,
+
+            candidate: event.candidate
+
+        });
+
+    };
+
+    // -------------------------------
+    // INCOMING DATA CHANNEL
+    // -------------------------------
+
+    pc.ondatachannel = (event) => {
+
+        const channel = event.channel;
+
+        logAdmin('Remote DataChannel received:', channel.label);
+
+        channel.binaryType = 'arraybuffer';
+
+        sessions[targetId].channel = channel;
+
+        channel.onopen = () => {
+
+            logAdmin('JPEG frame channel OPEN.');
+
+        };
+
+        channel.onclose = () => {
+
+            logAdmin('JPEG frame channel CLOSED.');
+
+        };
+
+        channel.onerror = (error) => {
+
+            console.error('[SCREEN] DataChannel error:', error);
+
+        };
+
+        channel.onmessage = async (message) => {
+
+            await renderIncomingFrame(targetId, message.data);
+
+        };
+
+    };
+
+    // -------------------------------
+    // OPTIONAL VIDEO TRACK HANDLER
+    // -------------------------------
+
+    pc.ontrack = (event) => {
+
+        logAdmin('Remote WebRTC video track received.');
+
+        logAdmin('Video tracks:', event.streams?.length || 0);
+
+        // This implementation expects JPEG frames over
+        // a DataChannel. A video track requires a separate
+        // video-element rendering path.
+    };
+
+    // -------------------------------
+    // SEND JOIN AFTER INITIALIZATION
+    // -------------------------------
+
+    logAdmin('Sending JOIN request:', targetId);
+
+    sendAdminMessage({
+
+        type: 'join',
+
+        targetId: targetId
+
+    });
+
 }
-};
 
-// Handle incoming stream from agent
-const canvas = document.getElementById('screenCanvas');
-const ctx = canvas.getContext('2d');
+// ==========================================
+// HANDLE AGENT OFFER
+// ==========================================
 
-pc.ondatachannel = (event) => {
-    const channel = event.channel;
-    channel.binaryType = 'arraybuffer';
+async function handleRemoteOffer(data) {
 
-    channel.onmessage = async (message) => {
-        try {
-            const blob = new Blob([message.data], {
-                type: 'image/jpeg'
-            });
+    const targetId = data.targetId;
 
-            const bitmap = await createImageBitmap(blob);
+    if (!targetId || !data.offer) {
+        logAdmin('Invalid offer received.');
+        return;
+    }
 
-            if (canvas.width !== bitmap.width ||
-                canvas.height !== bitmap.height) {
-                canvas.width = bitmap.width;
-                canvas.height = bitmap.height;
+    const session = sessions[targetId];
+
+    if (!session) {
+
+        logAdmin('Offer received without active session:', targetId);
+
+        return;
+    }
+
+    const pc = session.pc;
+
+    try {
+
+        logAdmin('Received offer from agent:', targetId);
+
+        await pc.setRemoteDescription(
+            new RTCSessionDescription(data.offer)
+        );
+
+        logAdmin('Remote description successfully set.');
+
+        // Process ICE candidates that arrived before the offer.
+        for (const candidate of session.candidates) {
+
+            await pc.addIceCandidate(
+                new RTCIceCandidate(candidate)
+            );
+
+        }
+
+        session.candidates = [];
+
+        const answer = await pc.createAnswer();
+
+        await pc.setLocalDescription(answer);
+
+        logAdmin('Local answer created.');
+
+        sendAdminMessage({
+
+            type: 'answer',
+
+            targetId: targetId,
+
+            answer: pc.localDescription
+
+        });
+
+        logAdmin('Answer sent to signaling server.');
+
+    } catch (error) {
+
+        console.error('[WEBRTC] Offer handling failed:', error);
+
+        showSessionError('Failed to negotiate WebRTC connection.');
+
+    }
+
+}
+
+// ==========================================
+// HANDLE AGENT ICE CANDIDATES
+// ==========================================
+
+async function handleRemoteCandidate(data) {
+
+    const targetId = data.targetId || data.id;
+
+    if (!targetId || !data.candidate) return;
+
+    const session = sessions[targetId];
+
+    if (!session) {
+
+        logAdmin('ICE candidate received without session:', targetId);
+
+        return;
+
+    }
+
+    const pc = session.pc;
+
+    try {
+
+        if (!pc.remoteDescription) {
+
+            session.candidates.push(data.candidate);
+
+            logAdmin('ICE candidate queued until remote description.');
+
+            return;
+
+        }
+
+        await pc.addIceCandidate(
+            new RTCIceCandidate(data.candidate)
+        );
+
+        logAdmin('Remote ICE candidate successfully added.');
+
+    } catch (error) {
+
+        console.error('[WEBRTC] ICE candidate error:', error);
+
+    }
+
+}
+
+// ==========================================
+// RENDER INCOMING JPEG FRAMES
+// ==========================================
+
+async function renderIncomingFrame(targetId, frameData) {
+
+    const session = sessions[targetId];
+
+    if (!session || !screenCanvas) return;
+
+    try {
+
+        let blob;
+
+        if (frameData instanceof Blob) {
+
+            blob = frameData;
+
+        } else if (frameData instanceof ArrayBuffer) {
+
+            blob = new Blob(
+                [frameData],
+                { type: 'image/jpeg' }
+            );
+
+        } else if (ArrayBuffer.isView(frameData)) {
+
+            blob = new Blob(
+                [frameData],
+                { type: 'image/jpeg' }
+            );
+
+        } else {
+
+            console.warn('[SCREEN] Unsupported frame format:', typeof frameData);
+
+            return;
+
+        }
+
+        const bitmap = await createImageBitmap(blob);
+
+        const ctx = screenCanvas.getContext('2d');
+
+        // Preserve the actual remote screen resolution.
+        if (
+            screenCanvas.width !== bitmap.width ||
+            screenCanvas.height !== bitmap.height
+        ) {
+
+            screenCanvas.width = bitmap.width;
+
+            screenCanvas.height = bitmap.height;
+
+        }
+
+        // Paint the JPEG frame.
+        ctx.drawImage(
+            bitmap,
+            0,
+            0,
+            screenCanvas.width,
+            screenCanvas.height
+        );
+
+        bitmap.close();
+
+        session.frameCount++;
+
+        // Hide connecting overlay only after a real frame.
+        if (!frameReceived && activeTargetId === targetId) {
+
+            frameReceived = true;
+
+            if (connectingState) {
+                connectingState.style.display = 'none';
             }
 
-            ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            bitmap.close();
+            if (sessionTitle) {
+                sessionTitle.classList.add('connected');
+            }
 
-        } catch (error) {
-            console.error('[SCREEN] Frame rendering error:', error);
+            const machineName =
+                document.getElementById('modalMachineName');
+
+            if (machineName) {
+                machineName.textContent =
+                    'Session: ' + targetId + ' • Connected';
+            }
+
+            logAdmin('FIRST REMOTE FRAME RENDERED.');
+
         }
-    };
 
-    channel.onopen = () => {
-        console.log('[SCREEN] JPEG frame channel connected');
-    };
+        if (session.frameCount === 1 ||
+            session.frameCount % 100 === 0) {
 
-    channel.onclose = () => {
-        console.log('[SCREEN] JPEG frame channel closed');
-    };
-};
+            logAdmin('Frames rendered:', session.frameCount);
 
-// Handle WebSocket messages
-// NOTE: This handler processes the active session's offer and ICE.
-ws.onmessage = function(event) {
-let data;
+        }
 
-try {
-data = JSON.parse(event.data);
-} catch (err) {
-console.error("[ADMIN] Invalid WebSocket message:", err);
-return;
+    } catch (error) {
+
+        console.error('[SCREEN] JPEG rendering error:', error);
+
+    }
+
 }
 
-// Receive OFFER from agent
-if (data.type === 'offer' && data.targetId === targetId) {
-logAdmin("Received Offer, creating Answer...");
+// ==========================================
+// SESSION ERROR DISPLAY
+// ==========================================
 
-pc.setRemoteDescription(
-new RTCSessionDescription(data.offer)
-)
-.then(() => {
-logAdmin("Set Remote Description");
-return pc.createAnswer();
-})
-.then(answer => {
-logAdmin("Created Answer");
-return pc.setLocalDescription(answer);
-})
-.then(() => {
-logAdmin("Sending Answer to Agent...");
+function showSessionError(message) {
 
-ws.send(JSON.stringify({
-type: 'answer',
-targetId: targetId,
-answer: pc.localDescription
-}));
-})
-.catch(err => {
-logAdmin("Error creating answer: " + err.message);
-console.error('[ADMIN] Error creating answer:', err);
-});
-}
+    logAdmin('Session error:', message);
 
-// Receive ICE Candidates from Agent
-else if (data.type === 'candidate' && data.targetId === targetId) {
-logAdmin("Adding ICE Candidate...");
+    if (connectingState) {
 
-pc.addIceCandidate(
-new RTCIceCandidate(data.candidate)
-)
-.then(() => {
-logAdmin("ICE Candidate Added");
-})
-.catch(err => {
-logAdmin("Error adding candidate: " + err.message);
-console.error('[ADMIN] Error adding candidate:', err);
-});
-}
-};
+        connectingState.style.display = 'flex';
 
-document.getElementById('modalMachineName').textContent =
-"Session: " + targetId;
-}
+        const heading = connectingState.querySelector('h2');
+
+        const paragraph = connectingState.querySelector('p');
+
+        if (heading) heading.textContent = 'Connection Problem';
+
+        if (paragraph) paragraph.textContent = message;
+
+    }
+
 }
 
 // ==========================================
@@ -2336,39 +2768,76 @@ document.getElementById('modalMachineName').textContent =
 // ==========================================
 
 function closeSession(event) {
-if (event) {
-event.stopPropagation();
-}
 
-const modal = document.getElementById('sessionModal');
+    if (event) {
+        event.stopPropagation();
+    }
 
-modal.classList.remove('active');
+    const modal = document.getElementById('sessionModal');
 
-// Close WebRTC connections
-Object.values(sessions).forEach(session => {
-if (session.pc) {
-session.pc.close();
-}
-});
+    if (modal) {
+        modal.classList.remove('active');
+    }
 
-sessions = {};
+    // Close existing PeerConnections.
+    Object.entries(sessions).forEach(([id, session]) => {
 
-const remoteVideo = document.getElementById('remoteVideo');
+        if (session.channel) {
+            session.channel.close();
+        }
 
-if (remoteVideo) {
-remoteVideo.srcObject = null;
-remoteVideo.style.display = 'none';
-}
+        if (session.pc) {
+            session.pc.close();
+        }
 
-const connectingState = document.getElementById('connectingState');
+        logAdmin('Closed session:', id);
 
-if (connectingState) {
-connectingState.style.display = 'block';
-}
+    });
 
-if (cursorOverlay) {
-cursorOverlay.style.display = 'none';
-}
+    sessions = {};
+
+    activeTargetId = null;
+
+    frameReceived = false;
+
+    if (screenCanvas) {
+
+        const ctx = screenCanvas.getContext('2d');
+
+        ctx.fillStyle = '#05080e';
+
+        ctx.fillRect(
+            0,
+            0,
+            screenCanvas.width,
+            screenCanvas.height
+        );
+
+    }
+
+    if (connectingState) {
+
+        connectingState.style.display = 'flex';
+
+        const heading = connectingState.querySelector('h2');
+
+        const paragraph = connectingState.querySelector('p');
+
+        if (heading) heading.textContent = 'Establishing Secure Connection';
+
+        if (paragraph) paragraph.textContent =
+            'Handshaking with remote machine...';
+
+    }
+
+    if (sessionTitle) {
+        sessionTitle.classList.remove('connected');
+    }
+
+    if (cursorOverlay) {
+        cursorOverlay.style.display = 'none';
+    }
+
 }
 
 // ==========================================
@@ -2376,26 +2845,119 @@ cursorOverlay.style.display = 'none';
 // ==========================================
 
 function filterTable() {
-const searchTerm = document.getElementById('searchInput').value.toLowerCase();
 
-const rows = document.querySelectorAll('.table-row');
+    const searchInput = document.getElementById('searchInput');
 
-rows.forEach(row => {
-const text = row.textContent.toLowerCase();
+    if (!searchInput) return;
 
-row.style.display = text.includes(searchTerm) ? '' : 'none';
-});
+    const searchTerm = searchInput.value.toLowerCase();
+
+    const rows = document.querySelectorAll('.table-row');
+
+    rows.forEach(row => {
+
+        const text = row.textContent.toLowerCase();
+
+        row.style.display =
+            text.includes(searchTerm) ? '' : 'none';
+
+    });
+
 }
 
 // ==========================================
-// INITIAL LOAD
+// KEYBOARD FOCUS
 // ==========================================
 
-ws.send(JSON.stringify({
-type: 'register_admin'
-}));
+function focusInput() {
 
-console.log('[ADMIN] WS Connected');
+    if (screenCanvas) {
+
+        screenCanvas.tabIndex = 0;
+
+        screenCanvas.focus();
+
+        logAdmin('Canvas focused for keyboard input.');
+
+    }
+
+}
+
+// ==========================================
+// FULLSCREEN
+// ==========================================
+
+async function toggleFullScreen() {
+
+    const container = document.getElementById(
+        'videoScreenContainer'
+    );
+
+    if (!container) return;
+
+    try {
+
+        if (!document.fullscreenElement) {
+
+            await container.requestFullscreen();
+
+        } else {
+
+            await document.exitFullscreen();
+
+        }
+
+    } catch (error) {
+
+        console.error('[ADMIN] Fullscreen error:', error);
+
+    }
+
+}
+
+// ==========================================
+// CANVAS SCREENSHOT
+// ==========================================
+
+function takeScreenshot() {
+
+    if (!screenCanvas || !frameReceived) {
+
+        alert('No remote desktop frame is available.');
+
+        return;
+
+    }
+
+    screenCanvas.toBlob(blob => {
+
+        if (!blob) {
+
+            alert('Screenshot could not be generated.');
+
+            return;
+
+        }
+
+        const url = URL.createObjectURL(blob);
+
+        const link = document.createElement('a');
+
+        link.href = url;
+
+        link.download =
+            'remote_desktop_' + Date.now() + '.png';
+
+        link.click();
+
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    }, 'image/png');
+
+}
+
+console.log('[ADMIN] Remote desktop controller initialized.');
+
 </script>
 
 
