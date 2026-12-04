@@ -1759,94 +1759,131 @@ const adminHTML = `
  </main>
 
 <!-- REMOTE SESSION MODAL -->
+<!-- REMOTE SESSION MODAL -->
 <div class="modal-overlay" id="sessionModal" onclick="closeSession(event)">
- <div class="session-container" onclick="event.stopPropagation()">
+    <div class="session-container" onclick="event.stopPropagation()">
 
- <!-- Modal Toolbar -->
- <div class="session-toolbar">
- <div class="session-title">
- <div class="dot"></div>
- <span id="modalMachineName">Connecting...</span>
- </div>
- <div class="session-actions">
- <button class="tool-btn" title="Full Screen" onclick="toggleFullScreen()"><i class="fa-solid fa-expand"></i></button>
- <button class="tool-btn" title="Send Keys" onclick="focusInput()"><i class="fa-solid fa-keyboard"></i></button>
- <button class="tool-btn" title="Screenshot" onclick="takeScreenshot()"><i class="fa-solid fa-camera"></i></button>
- <button class="tool-btn end-session" onclick="closeSession(event)">
- <i class="fa-solid fa-power-off"></i> End Session
- </button>
- </div>
- </div>
+        <!-- Modal Toolbar -->
+        <div class="session-toolbar">
+            <div class="session-title">
+                <div class="dot"></div>
+                <span id="modalMachineName">Connecting...</span>
+            </div>
+            <div class="session-actions">
+                <button class="tool-btn" title="Full Screen" onclick="toggleFullScreen()">
+                    <i class="fa-solid fa-expand"></i>
+                </button>
+                <button class="tool-btn" title="Send Keys" onclick="focusInput()">
+                    <i class="fa-solid fa-keyboard"></i>
+                </button>
+                <button class="tool-btn" title="Screenshot" onclick="takeScreenshot()">
+                    <i class="fa-solid fa-camera"></i>
+                </button>
+                <button class="tool-btn end-session" onclick="closeSession(event)">
+                    <i class="fa-solid fa-power-off"></i> End Session
+                </button>
+            </div>
+        </div>
 
- <!-- Modal Video Screen -->
- <div class="video-screen" id="videoScreenContainer">
- <!-- Connecting State -->
- <div class="connecting-state" id="connectingState">
- <i class="fa-solid fa-circle-notch fa-spin"></i>
- <h2>Establishing Secure Connection</h2>
- <p>Handshaking with remote machine...</p>
- </div>
+        <!-- Modal Video Screen -->
+        <div class="video-screen" id="videoScreenContainer" style="position: relative; width: 100%; height: 100%; overflow: hidden; background: #000;">
+            
+            <!-- Connecting State -->
+            <div class="connecting-state" id="connectingState" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 5; background: rgba(0,0,0,0.8); color: white;">
+                <i class="fa-solid fa-circle-notch fa-spin fa-3x"></i>
+                <h2 style="margin-top: 10px;">Establishing Secure Connection</h2>
+                <p>Handshaking with remote machine...</p>
+            </div>
 
+            <!-- Canvas Stream Display -->
+            <canvas id="screenCanvas" 
+                style="
+                    width: 100%; 
+                    height: 100%; 
+                    object-fit: contain; /* Use 'cover' if you want to fill even with cropping */
+                    background: #111; 
+                    display: block;
+                    position: absolute;
+                    top: 0;
+                    left: 0;
+                    z-index: 1;
+                ">
+            </canvas>
  
+            <!-- Cursor Overlay -->
+            <div id="cursorOverlay" style="
+                position: absolute;
+                top: 0;
+                left: 0;
+                width: 24px;
+                height: 24px;
+                pointer-events: none;
+                z-index: 10;
+                display: none;
+                background-image: url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22white%22 stroke=%22black%22 stroke-width=%221%22><path d=%22M5.5 3l12 12-4 1-5 5-3-3 5-5-1-4z%22/></svg>');
+                background-size: contain;
+                background-repeat: no-repeat;
+            "></div>
+        </div>
 
- <canvas id="screenCanvas"
-        style="width:100%; height:auto; background:#111; display:block;">
-</canvas>
- 
- <!-- Cursor Overlay -->
- <div id="cursorOverlay" style="
- position: absolute;
- top: 0;
- left: 0;
- width: 24px;
- height: 24px;
- pointer-events: none;
- z-index: 10;
- display: none;
- background-image: url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22white%22 stroke=%22black%22 stroke-width=%221%22><path d=%22M5.5 3l12 12-4 1-5 5-3-3 5-5-1-4z%22/></svg>');
- background-size: contain;
- background-repeat: no-repeat;
- "></div>
- </div>
- </div>
-
- </div>
+    </div>
 </div>
+
 <script>
- function toggleFullScreen() {
- const video = document.getElementById('remoteVideo');
- if (video.requestFullscreen) {
- video.requestFullscreen();
- } else if (video.webkitRequestFullscreen) {
- video.webkitRequestFullscreen();
- } else if (video.msRequestFullscreen) {
- video.msRequestFullscreen();
- }
- }
+    // --- FULL SCREEN LOGIC ---
+    function toggleFullScreen() {
+        const container = document.getElementById('videoScreenContainer');
+        if (!document.fullscreenElement) {
+            if (container.requestFullscreen) {
+                container.requestFullscreen();
+            } else if (container.webkitRequestFullscreen) {
+                container.webkitRequestFullscreen();
+            } else if (container.msRequestFullscreen) {
+                container.msRequestFullscreen();
+            }
+        } else {
+            if (document.exitFullscreen) {
+                document.exitFullscreen();
+            } else if (document.webkitExitFullscreen) {
+                document.webkitExitFullscreen();
+            } else if (document.msExitFullscreen) {
+                document.msExitFullscreen();
+            }
+        }
+    }
 
- function focusInput() {
- document.getElementById('remoteVideo').focus();
- console.log("Keyboard input focused on remote session");
- }
+    // --- KEYBOARD INPUT FOCUS ---
+    function focusInput() {
+        // Focus on the canvas or the container to capture keyboard events
+        const canvas = document.getElementById('screenCanvas');
+        canvas.focus();
+        console.log("Keyboard input focused on remote session");
+    }
 
- function takeScreenshot() {
- const video = document.getElementById('remoteVideo');
- if (video.readyState === video.HAVE_ENOUGH_DATA) {
- const canvas = document.createElement('canvas');
- canvas.width = video.videoWidth;
- canvas.height = video.videoHeight;
- canvas.getContext('2d').drawImage(video, 0, 0);
- const link = document.createElement('a');
- link.download = 'screenshot_' + new Date().getTime() + '.png';
- link.href = canvas.toDataURL();
- link.click();
- } else {
- alert("No video stream available to screenshot.");
- }
- }
+    // --- SCREENSHOT LOGIC (CANVAS BASED) ---
+    function takeScreenshot() {
+        const canvas = document.getElementById('screenCanvas');
+        
+        // Check if canvas has data
+        if (canvas.width > 0 && canvas.height > 0) {
+            const link = document.createElement('a');
+            link.download = 'screenshot_' + new Date().getTime() + '.png';
+            link.href = canvas.toDataURL('image/png');
+            link.click();
+        } else {
+            alert("No video stream available to screenshot.");
+        }
+    }
 
-
-
+    // --- OPTIONAL: Handle Full Screen Change Events ---
+    document.addEventListener('fullscreenchange', () => {
+        const container = document.getElementById('videoScreenContainer');
+        if (document.fullscreenElement) {
+            console.log("Entered Full Screen");
+        } else {
+            console.log("Exited Full Screen");
+        }
+    });
 </script>
 
 
