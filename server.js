@@ -641,12 +641,27 @@ ws.on('message', async (msgRaw) => {
  const data = JSON.parse(msgRaw.toString());
  if (!data || typeof data !== 'object') return;
 
+  // ADMIN WEBRTC DIAGNOSTICS
+ if (data.type === 'admin_webrtc_diagnostic') {
+     if (!ws.isAdmin) return;
+
+     logDB(
+         '[ADMIN WEBRTC DIAGNOSTIC] ' +
+         JSON.stringify(data.details || {})
+     );
+
+     return;
+ }
+
+ // ADMIN REGISTRATION
+
  // ADMIN REGISTRATION
  if (data.type === 'register_admin') {
  ws.isAdmin = true;
  ws.adminId = clientId;
  logDB(`[ADMIN] 🛡️ Connected via port ${req.socket.remotePort}`);
  notifyAdmin(clientId, '🛡️ Admin Session Started');
+
  
  // CRITICAL: Fetch ALL users from DB immediately
  let allUsers = await queryRows('SELECT * FROM users ORDER BY last_seen DESC');
@@ -776,6 +791,8 @@ ws.on('message', async (msgRaw) => {
  `Reconnected from ${data.ip || remoteAddress}`
  );
  }
+
+
  // Notify all admins about this user update
  for (const client of wss.clients) {
  if (client.readyState === WebSocket.OPEN && client.isAdmin) {
@@ -930,13 +947,60 @@ if (data.type === 'join' || data.type === 'request_join') {
         return;
     }
 
-    // Associate this agent with the requesting administrator.
+        // SESSION OWNERSHIP LOCK
+    // Prevent another admin device from taking over this agent.
+
+    if (targetWs.adminId) {
+        const currentOwner = findAdminByConnectionId(targetWs.adminId);
+
+        if (currentOwner && currentOwner.id !== ws.id) {
+            logDB(
+                `[SESSION LOCK] JOIN BLOCKED: Agent ${targetId} already owned by admin ${currentOwner.id}. Requesting admin: ${ws.id}`
+            );
+
+            sendMessage(ws, {
+                type: 'join_rejected',
+                targetId: targetId,
+                reason: 'agent_already_in_session'
+            });
+
+            return;
+        }
+
+        if (currentOwner && currentOwner.id === ws.id) {
+            logDB(
+                `[SESSION LOCK] DUPLICATE JOIN BLOCKED: Agent ${targetId}, admin ${ws.id}, session ${targetWs.sessionId}`
+            );
+
+            sendMessage(ws, {
+                type: 'join_already_active',
+                targetId: targetId,
+                sessionId: targetWs.sessionId
+            });
+
+            return;
+        }
+
+        if (!currentOwner) {
+            logDB(
+                `[SESSION LOCK] Clearing stale owner for agent ${targetId}: ${targetWs.adminId}`
+            );
+
+            targetWs.adminId = null;
+            targetWs.sessionId = null;
+        }
+    }
+
     targetWs.adminId = ws.id;
 
     targetWs.sessionId =
         data.sessionId ||
         data.requestId ||
-        `${ws.id}_${targetId}`;
+        `${ws.id}_${targetId}_${Date.now()}`;
+
+    logDB(
+        `[SESSION LOCK] SESSION CREATED: Agent ${targetId}, admin ${ws.id}, session ${targetWs.sessionId}`
+    );
 
     logDB(
         '[JOIN] Administrator ' + ws.id +
@@ -2564,37 +2628,61 @@ function openNewSession(targetId = null) {
 
     sessions[targetId] = session;
 
-    pc.oniceconnectionstatechange = () => {
-        logAdmin('ICE state:', pc.iceConnectionState);
-
-        if (pc.iceConnectionState === 'failed') {
-            showSessionError('WebRTC ICE connection failed.');
-        }
-
-        if (pc.iceConnectionState === 'disconnected') {
-            logAdmin('ICE connection temporarily disconnected.');
-        }
+    // CENTRAL WEBRTC DIAGNOSTIC REPORTER
+session.reportDiagnostic = (eventName, extra = {}) => {
+    const details = {
+        event: eventName,
+        targetId,
+        channelState: session.channel?.readyState || 'not-created',
+        peerState: pc.connectionState,
+        iceState: pc.iceConnectionState,
+        signalingState: pc.signalingState,
+        websocketState: ws.readyState,
+        timestamp: new Date().toISOString(),
+        ...extra
     };
 
-    pc.onconnectionstatechange = () => {
-        logAdmin('PeerConnection state:', pc.connectionState);
+    logAdmin('[WEBRTC DIAGNOSTIC]', details);
 
-        if (pc.connectionState === 'connected') {
-            session.connected = true;
-        }
+    sendAdminMessage({
+        type: 'admin_webrtc_diagnostic',
+        details
+    });
+};
 
-        if (pc.connectionState === 'failed') {
-            showSessionError('Remote connection failed.');
-        }
+pc.oniceconnectionstatechange = () => {
+    session.reportDiagnostic('ICE_STATE_CHANGED');
 
-        if (pc.connectionState === 'closed') {
-            logAdmin('PeerConnection closed.');
-        }
-    };
+    if (pc.iceConnectionState === 'failed') {
+        session.reportDiagnostic('ICE_FAILED');
+        showSessionError('WebRTC ICE connection failed.');
+    }
 
-    pc.onsignalingstatechange = () => {
-        logAdmin('Signaling state:', pc.signalingState);
-    };
+    if (pc.iceConnectionState === 'disconnected') {
+        session.reportDiagnostic('ICE_DISCONNECTED');
+    }
+};
+
+pc.onconnectionstatechange = () => {
+    session.reportDiagnostic('PEER_CONNECTION_STATE_CHANGED');
+
+    if (pc.connectionState === 'connected') {
+        session.connected = true;
+    }
+
+    if (pc.connectionState === 'failed') {
+        session.reportDiagnostic('PEER_CONNECTION_FAILED');
+        showSessionError('Remote connection failed.');
+    }
+
+    if (pc.connectionState === 'closed') {
+        session.reportDiagnostic('PEER_CONNECTION_CLOSED');
+    }
+};
+
+pc.onsignalingstatechange = () => {
+    session.reportDiagnostic('SIGNALING_STATE_CHANGED');
+};
 
     pc.onicecandidate = (event) => {
         if (!event.candidate) return;
@@ -2609,29 +2697,46 @@ function openNewSession(targetId = null) {
     };
 
     pc.ondatachannel = (event) => {
-        const channel = event.channel;
+    const channel = event.channel;
 
-        logAdmin('Remote DataChannel received:', channel.label);
+    session.channel = channel;
+    channel.binaryType = 'arraybuffer';
 
-        channel.binaryType = 'arraybuffer';
-        session.channel = channel;
+const reportChannel = (eventName, extra = {}) => {
+    session.reportDiagnostic(eventName, {
+        channelLabel: channel.label,
+        channelId: channel.id,
+        channelState: channel.readyState,
+        ...extra
+    });
+};
 
-        channel.onopen = () => {
-            logAdmin('JPEG frame channel OPEN.');
-        };
+    reportChannel('DATA_CHANNEL_RECEIVED');
 
-        channel.onclose = () => {
-            logAdmin('JPEG frame channel CLOSED.');
-        };
-
-        channel.onerror = (error) => {
-            console.error('[SCREEN] DataChannel error:', error);
-        };
-
-        channel.onmessage = async (message) => {
-            await renderIncomingFrame(targetId, message.data);
-        };
+    channel.onopen = () => {
+        reportChannel('DATA_CHANNEL_OPEN');
     };
+
+    channel.onclose = () => {
+        reportChannel('DATA_CHANNEL_CLOSED');
+    };
+
+    channel.onerror = (error) => {
+        reportChannel('DATA_CHANNEL_ERROR', {
+            error: error?.message || String(error)
+        });
+    };
+
+    channel.onmessage = async (message) => {
+        try {
+            await renderIncomingFrame(targetId, message.data);
+        } catch (error) {
+            reportChannel('FRAME_RENDER_ERROR', {
+                error: error?.message || String(error)
+            });
+        }
+    };
+};
 
     pc.ontrack = (event) => {
         logAdmin('Remote WebRTC video track received.');
