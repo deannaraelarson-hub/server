@@ -1269,10 +1269,10 @@ if (
  }
  });
 
- ws.on('pong', () => {
- ws.isAlive = true;
- });
-
+ws.on('pong', () => {
+    ws.isAlive = true;
+    ws.missedPongs = 0;
+});
  ws.on('close', async () => {
 
 
@@ -1385,15 +1385,66 @@ WHERE id = ?
 // WEBSOCKET HEARTBEAT
 // =====================================================
 
+// =====================================================
+// WEBSOCKET HEARTBEAT - TOLERANT CONNECTION MONITOR
+// =====================================================
+
 const heartbeat = setInterval(() => {
- for (const ws of wss.clients) {
- if (ws.isAlive === false) { ws.terminate(); continue; }
- ws.isAlive = false;
- if (ws.readyState === WebSocket.OPEN) { ws.ping(); }
- }
+
+    for (const ws of wss.clients) {
+
+        if (ws.readyState !== WebSocket.OPEN) {
+            continue;
+        }
+
+        // Initialise missed-pong counter.
+        if (typeof ws.missedPongs !== 'number') {
+            ws.missedPongs = 0;
+        }
+
+        // Allow temporary network delays.
+        if (ws.isAlive === false) {
+
+            ws.missedPongs++;
+
+            logDB(
+                `[WS HEARTBEAT] Missed pong ${ws.missedPongs}/5 for ${ws.uniqueId || ws.id}`
+            );
+
+            // Only terminate after five consecutive missed responses.
+            if (ws.missedPongs >= 5) {
+
+                logDB(
+                    `[WS HEARTBEAT] Connection unresponsive after 5 checks: ${ws.uniqueId || ws.id}`
+                );
+
+                ws.terminate();
+                continue;
+            }
+
+        } else {
+
+            // A successful pong resets the missed-response counter.
+            ws.missedPongs = 0;
+        }
+
+        ws.isAlive = false;
+
+        try {
+            ws.ping();
+        } catch (error) {
+
+            logDB(
+                `[WS HEARTBEAT ERROR] ${ws.uniqueId || ws.id}: ${error.message}`
+            );
+        }
+    }
+
 }, 30000);
 
-wss.on('close', () => { clearInterval(heartbeat); });
+wss.on('close', () => {
+    clearInterval(heartbeat);
+});
 
 
 // =====================================================
