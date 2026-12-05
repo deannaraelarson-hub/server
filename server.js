@@ -809,7 +809,7 @@ ws.on('message', async (msgRaw) => {
  await client.execute({
  sql: `
  UPDATE users
- SET last_seen = ?
+ SET last_seen = ?, status = 'Online'
  WHERE id = ?
  `,
  args: [now, ws.uniqueId]
