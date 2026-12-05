@@ -1250,39 +1250,68 @@ logDB('[WS CLOSE DIAGNOSTIC] ' + JSON.stringify({
  if (!ws.isAdmin && ws.uniqueId) {
  const uniqueId = ws.uniqueId;
 
- if (!isAgentConnected(uniqueId, ws)) {
 
- // Update memory fallback
- if (memoryUsers[uniqueId]) {
- memoryUsers[uniqueId].status = 'Offline';
- memoryUsers[uniqueId].last_seen = Date.now();
- }
+if (!isAgentConnected(uniqueId, ws)) {
 
- // Update Turso database
- try {
- const client = await getDB();
+    const disconnectTime = Date.now();
 
- await client.execute({
- sql: `
- UPDATE users
- SET status = 'Offline', last_seen = ?
- WHERE id = ?
- `,
- args: [Date.now(), uniqueId]
- });
+    try {
+        const client = await getDB();
 
- logDB(`[AGENT] 🔴 Offline: ${uniqueId}`);
+        // Do not overwrite a newer connection's heartbeat.
+        await client.execute({
+            sql: `
+                UPDATE users
+                SET status = 'Offline', last_seen = ?
+                WHERE id = ? AND last_seen < ?
+            `,
+            args: [disconnectTime, uniqueId, disconnectTime]
+        });
 
- await logUserEvent(
- uniqueId,
- 'OFFLINE',
- `Disconnected at ${new Date().toISOString()}`
- );
+        // Check whether a replacement connection arrived during the update.
+        if (isAgentConnected(uniqueId, ws)) {
 
- } catch (error) {
- logDB(`[DB ERR] Disconnect update: ${error.message}`);
- }
- }
+            const reconnectTime = Date.now();
+
+            memoryUsers[uniqueId] = {
+                ...(memoryUsers[uniqueId] || {}),
+                id: uniqueId,
+                status: 'Online',
+                last_seen: reconnectTime
+            };
+
+            await client.execute({
+                sql: `
+                    UPDATE users
+                    SET status = 'Online', last_seen = ?
+                    WHERE id = ?
+                `,
+                args: [reconnectTime, uniqueId]
+            });
+
+            logDB(`[AGENT] Reconnection protected: ${uniqueId}`);
+
+        } else {
+
+            if (memoryUsers[uniqueId]) {
+                memoryUsers[uniqueId].status = 'Offline';
+                memoryUsers[uniqueId].last_seen = disconnectTime;
+            }
+
+            logDB(`[AGENT] 🔴 Offline: ${uniqueId}`);
+
+            await logUserEvent(
+                uniqueId,
+                'OFFLINE',
+                `Disconnected at ${new Date(disconnectTime).toISOString()}`
+            );
+        }
+
+    } catch (error) {
+        logDB(`[DB ERR] Disconnect update: ${error.message}`);
+    }
+}
+
  }
 
  broadcastToAdmins(ws, { type: 'refresh_users' });
