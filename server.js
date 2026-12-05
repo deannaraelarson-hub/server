@@ -1220,14 +1220,16 @@ if (
 }
 
 
+
+
 // =====================================================
 // ADMINISTRATOR LEAVING
+// Preserve WebRTC transport when admin ends viewing.
 // =====================================================
 
 if (
     data.type === 'leave' ||
-    data.type === 'leave_session' ||
-    data.type === 'stop_capture'
+    data.type === 'leave_session'
 ) {
 
     if (!ws.isAdmin) {
@@ -1246,26 +1248,19 @@ if (
 
     if (targetWs && targetWs.adminId === ws.id) {
 
-        relayWebRTCMessage(
-            targetWs,
-            {
-                type: 'leave',
-                targetId: targetId,
-                sessionId: targetWs.sessionId
-            },
-            'Leave command forwarded to agent'
+        logDB(
+            '[SESSION PAUSED] Administrator ended viewing; preserving WebRTC transport for agent: ' +
+            targetId
         );
 
-        targetWs.adminId = null;
-        targetWs.sessionId = null;
-
-        logDB('[JOIN] Administrator disconnected from agent: ' + targetId);
-
+        // Do NOT forward a leave command.
+        // Do NOT clear targetWs.adminId.
+        // Do NOT clear targetWs.sessionId.
+        // Preserve the existing WebRTC session.
     }
 
     return;
 }
-
 
  
 
@@ -2560,8 +2555,70 @@ function openNewSession(targetId = null) {
         return;
     }
 
-    if (sessions[targetId]) {
-        logAdmin('Session already exists:', targetId);
+      if (sessions[targetId]) {
+
+        const existingSession = sessions[targetId];
+
+        const peerReady =
+            existingSession.pc &&
+            existingSession.pc.connectionState === 'connected';
+
+        const channelReady =
+            existingSession.channel &&
+            existingSession.channel.readyState === 'open';
+
+        if (!peerReady || !channelReady) {
+
+            logAdmin('[SESSION REUSE] Existing transport is not healthy:', {
+                targetId,
+                peerState: existingSession.pc?.connectionState,
+                channelState: existingSession.channel?.readyState
+            });
+
+            return;
+        }
+
+        logAdmin('[SESSION REUSE] Reusing existing WebRTC connection:', targetId);
+
+        activeTargetId = targetId;
+        frameReceived = false;
+
+        if (users[targetId]) {
+            users[targetId].sessionActive = true;
+        }
+
+        const modal = document.getElementById('sessionModal');
+
+        if (modal) {
+            modal.classList.add('active');
+        }
+
+        const machineName = document.getElementById('modalMachineName');
+
+        if (machineName) {
+            machineName.textContent = 'Connected to ' + targetId;
+        }
+
+        if (sessionTitle) {
+            sessionTitle.classList.add('connected');
+        }
+
+        if (connectingState) {
+            connectingState.style.display = 'none';
+        }
+
+        if (cursorOverlay) {
+            cursorOverlay.style.display = 'block';
+        }
+
+        renderUsers();
+
+        logAdmin('[SESSION REUSE] Existing DataChannel remains open:', {
+            targetId,
+            channelState: existingSession.channel.readyState,
+            peerState: existingSession.pc.connectionState
+        });
+
         return;
     }
 
@@ -2969,31 +3026,13 @@ function showSessionError(message) {
 // ==========================================
 
 function closeSession(event) {
-    console.error('[SESSION CLOSE TRIGGERED]', {
-        target: event?.target?.id || event?.target?.className || event?.target?.tagName,
-        currentTarget: event?.currentTarget?.id || event?.currentTarget?.className,
-        activeTargetId,
-        channelState: sessions[activeTargetId]?.channel?.readyState,
-        peerState: sessions[activeTargetId]?.pc?.connectionState
-    });
-
     const targetId = activeTargetId;
 
-    if (targetId && sessions[targetId]) {
-        const session = sessions[targetId];
-
-        if (session.channel) {
-            session.channel.close();
-        }
-
-        if (session.pc) {
-            session.pc.close();
-        }
-
-        delete sessions[targetId];
-
-        logAdmin('Closed session:', targetId);
-    }
+    console.log('[SESSION END] Deactivating admin view; preserving WebRTC transport.', {
+        targetId,
+        channelState: sessions[targetId]?.channel?.readyState,
+        peerState: sessions[targetId]?.pc?.connectionState
+    });
 
     if (targetId && users[targetId]) {
         users[targetId].sessionActive = false;
@@ -3005,12 +3044,16 @@ function closeSession(event) {
         modal.classList.remove('active');
     }
 
+    // Do NOT close the DataChannel.
+    // Do NOT close the PeerConnection.
+    // Do NOT delete sessions[targetId].
+    // Do NOT clear the WebRTC transport.
+
     activeTargetId = null;
     frameReceived = false;
 
     if (screenCanvas) {
         const ctx = screenCanvas.getContext('2d');
-
         ctx.fillStyle = '#05080e';
         ctx.fillRect(0, 0, screenCanvas.width, screenCanvas.height);
     }
@@ -3021,14 +3064,8 @@ function closeSession(event) {
         const heading = connectingState.querySelector('h2');
         const paragraph = connectingState.querySelector('p');
 
-        if (heading) {
-            heading.textContent = 'Establishing Secure Connection';
-        }
-
-        if (paragraph) {
-            paragraph.textContent =
-                'Handshaking with remote machine...';
-        }
+        if (heading) heading.textContent = 'Session Paused';
+        if (paragraph) paragraph.textContent = 'Reconnect to resume viewing.';
     }
 
     if (sessionTitle) {
@@ -3038,8 +3075,7 @@ function closeSession(event) {
     if (cursorOverlay) {
         cursorOverlay.style.display = 'none';
     }
-
-    renderUsers();
+     renderUsers();
 }
 
 // ==========================================
