@@ -1262,10 +1262,10 @@ if (!isAgentConnected(uniqueId, ws)) {
         await client.execute({
             sql: `
                 UPDATE users
-                SET status = 'Offline', last_seen = ?
-                WHERE id = ? AND last_seen < ?
+SET status = 'Offline'
+WHERE id = ?
             `,
-            args: [disconnectTime, uniqueId, disconnectTime]
+            args: [uniqueId]
         });
 
         // Check whether a replacement connection arrived during the update.
@@ -2278,7 +2278,7 @@ ws.onmessage = async (event) => {
                             user: user.user
                         },
                         lastSeen: user.last_seen
-                            ? user.last_seen * 1000
+                            ? user.last_seen
                             : null,
                         sessionActive: false,
                         serialNumber: user.serial_number || 'N/A',
