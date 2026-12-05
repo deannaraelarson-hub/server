@@ -1297,13 +1297,36 @@ logDB('[WS CLOSE DIAGNOSTIC] ' + JSON.stringify({
 // WEBSOCKET HEARTBEAT
 // =====================================================
 
+
 const heartbeat = setInterval(() => {
- for (const ws of wss.clients) {
- if (ws.isAlive === false) { ws.terminate(); continue; }
- ws.isAlive = false;
- if (ws.readyState === WebSocket.OPEN) { ws.ping(); }
- }
+    for (const ws of wss.clients) {
+        if (ws.readyState !== WebSocket.OPEN) {
+            continue;
+        }
+
+        if (ws.isAlive === false) {
+            logDB('[HEARTBEAT TERMINATING SOCKET] ' + JSON.stringify({
+                id: ws.id,
+                isAdmin: ws.isAdmin,
+                uniqueId: ws.uniqueId,
+                readyState: ws.readyState,
+                reason: 'No pong received during previous heartbeat interval'
+            }));
+
+            ws.terminate();
+            continue;
+        }
+
+        ws.isAlive = false;
+
+        try {
+            ws.ping();
+        } catch (error) {
+            logDB('[HEARTBEAT PING ERROR] ' + ws.id + ': ' + error.message);
+        }
+    }
 }, 30000);
+
 
 wss.on('close', () => { clearInterval(heartbeat); });
 
