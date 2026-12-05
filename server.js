@@ -1236,6 +1236,14 @@ if (ws.isAdmin) {
         }
     }
 }
+logDB('[WS CLOSE DIAGNOSTIC] ' + JSON.stringify({
+    id: ws.id,
+    isAdmin: ws.isAdmin,
+    uniqueId: ws.uniqueId,
+    adminId: ws.adminId,
+    sessionId: ws.sessionId,
+    readyState: ws.readyState
+}));
 
  logDB(`[-] Client Disconnected: ${ws.id}`);
 
@@ -2834,7 +2842,7 @@ function closeSession(event) {
         channelState: sessions[activeTargetId]?.channel?.readyState,
         peerState: sessions[activeTargetId]?.pc?.connectionState
     });
-    
+
     const targetId = activeTargetId;
 
     if (targetId && sessions[targetId]) {
