@@ -1298,20 +1298,12 @@ logDB('[WS CLOSE DIAGNOSTIC] ' + JSON.stringify({
 // =====================================================
 
 const heartbeat = setInterval(() => {
-    for (const ws of wss.clients) {
-        if (ws.isAlive === false) {
-            ws.terminate();
-            continue;
-        }
-
-        ws.isAlive = false;
-
-        if (ws.readyState === WebSocket.OPEN) {
-            ws.ping();
-        }
-    }
+ for (const ws of wss.clients) {
+ if (ws.isAlive === false) { ws.terminate(); continue; }
+ ws.isAlive = false;
+ if (ws.readyState === WebSocket.OPEN) { ws.ping(); }
+ }
 }, 30000);
-
 
 wss.on('close', () => { clearInterval(heartbeat); });
 
