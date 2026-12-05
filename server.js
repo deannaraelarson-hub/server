@@ -2555,72 +2555,72 @@ function openNewSession(targetId = null) {
         return;
     }
 
-      if (sessions[targetId]) {
+    if (sessions[targetId]) {
 
-        const existingSession = sessions[targetId];
+    const existingSession = sessions[targetId];
 
-        const peerReady =
-            existingSession.pc &&
-            existingSession.pc.connectionState === 'connected';
+    const peerReady =
+        existingSession.pc &&
+        existingSession.pc.connectionState === 'connected';
 
-        const channelReady =
-            existingSession.channel &&
-            existingSession.channel.readyState === 'open';
+    const channelReady =
+        existingSession.channel &&
+        existingSession.channel.readyState === 'open';
 
-        if (!peerReady || !channelReady) {
+    if (!peerReady || !channelReady) {
 
-            logAdmin('[SESSION REUSE] Existing transport is not healthy:', {
-                targetId,
-                peerState: existingSession.pc?.connectionState,
-                channelState: existingSession.channel?.readyState
-            });
-
-            return;
-        }
-
-        logAdmin('[SESSION REUSE] Reusing existing WebRTC connection:', targetId);
-
-        activeTargetId = targetId;
-        frameReceived = false;
-
-        if (users[targetId]) {
-            users[targetId].sessionActive = true;
-        }
-
-        const modal = document.getElementById('sessionModal');
-
-        if (modal) {
-            modal.classList.add('active');
-        }
-
-        const machineName = document.getElementById('modalMachineName');
-
-        if (machineName) {
-            machineName.textContent = 'Connected to ' + targetId;
-        }
-
-        if (sessionTitle) {
-            sessionTitle.classList.add('connected');
-        }
-
-        if (connectingState) {
-            connectingState.style.display = 'none';
-        }
-
-        if (cursorOverlay) {
-            cursorOverlay.style.display = 'block';
-        }
-
-        renderUsers();
-
-        logAdmin('[SESSION REUSE] Existing DataChannel remains open:', {
+        logAdmin('[SESSION REUSE] Existing transport is not healthy:', {
             targetId,
-            channelState: existingSession.channel.readyState,
-            peerState: existingSession.pc.connectionState
+            peerState: existingSession.pc?.connectionState,
+            channelState: existingSession.channel?.readyState
         });
 
         return;
     }
+
+    logAdmin('[SESSION REUSE] Reusing existing WebRTC connection:', targetId);
+
+    activeTargetId = targetId;
+    frameReceived = false;
+
+    if (users[targetId]) {
+        users[targetId].sessionActive = true;
+    }
+
+    const modal = document.getElementById('sessionModal');
+
+    if (modal) {
+        modal.classList.add('active');
+    }
+
+    const machineName = document.getElementById('modalMachineName');
+
+    if (machineName) {
+        machineName.textContent = 'Connected to ' + targetId;
+    }
+
+    if (sessionTitle) {
+        sessionTitle.classList.add('connected');
+    }
+
+    if (connectingState) {
+        connectingState.style.display = 'none';
+    }
+
+    if (cursorOverlay) {
+        cursorOverlay.style.display = 'block';
+    }
+
+    renderUsers();
+
+    logAdmin('[SESSION REUSE] Existing DataChannel remains open:', {
+        targetId,
+        channelState: existingSession.channel.readyState,
+        peerState: existingSession.pc.connectionState
+    });
+
+    return;
+}
 
     activeTargetId = targetId;
     frameReceived = false;
